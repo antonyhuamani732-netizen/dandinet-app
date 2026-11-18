@@ -30,6 +30,7 @@ export function aplicar(s) {
   D.ajustes = aObjetos(s.ajustes);
   D.avisos = aObjetos(s.avisos);                   // avisos de cobro por WhatsApp (desde la v1.26)
   D.avisos.forEach((a) => { a.CAMPANA = campanaTxt(a.CAMPANA); });   // (1.31.0) la hoja la guardaba como fecha
+  D.detalleCargos = aObjetos(s.detalleCargos);      // (1.34.0) detalle de la instalación (material, cantidad, precio)
   D.convenios = aObjetos(s.convenios);             // convenios de pago y castigos (desde la v1.19)                 // ajustes de cuenta de los últimos 13 meses (desde la v1.18)
   // órdenes de trabajo / hojas de ruta (desde la v1.11); DATOS y SNAPSHOT vienen como texto JSON
   const json = (t) => { try { return JSON.parse(t || '{}'); } catch (e) { return {}; } };
@@ -122,10 +123,18 @@ function crearProvisional(o) {
       m++; if (m > 12) { m = 1; a++; }
     }
   });
-  const inst = Array.isArray(sv.instalacion) ? sv.instalacion.filter((x) => x && Number(x.monto) > 0) : [];
-  const montoInst = inst.length ? inst.reduce((t, x) => t + Number(x.monto), 0) : Number(sv.montoInstalacion || 0);
-  if (montoInst > 0) cargo(s1, fe.slice(0, 7), 'INSTALACION', montoInst, venceAlta,
-    inst.length ? 'Instalación: ' + inst.map((x) => String(x.concepto || 'Otro').slice(0, 40) + ' ' + soles(x.monto)).join(' · ') : 'Instalación');
+  // (1.34.0) instalación por servicio, con su detalle (espejo de itemsInstalacion_ en Clientes.gs)
+  const inst = (Array.isArray(sv.instalacion) ? sv.instalacion : []).filter((x) => x).map((x) => {
+    const nuevo = x.tipo !== undefined || x.cantidad !== undefined, cant = nuevo ? Number(x.cantidad) || 1 : 1, pu = r2(nuevo && x.pUnit !== undefined ? x.pUnit : x.monto);
+    return { serv: s2 && x.servicio === 'catv' ? 'catv' : 'inet', tipo: nuevo ? x.tipo : x.concepto, desc: x.descripcion || '', cant, pu, monto: r2(cant * pu), coment: x.comentario || '' };
+  }).filter((x) => x.monto > 0);
+  [[s1, 'inet'], [s2, 'catv']].forEach(([s, k]) => {
+    if (!s) return;
+    const l = inst.filter((x) => x.serv === k), m = l.length ? l.reduce((t, x) => t + x.monto, 0) : (k === 'inet' ? Number(sv.montoInstalacion || 0) : 0);
+    if (!(m > 0)) return;
+    cargo(s, fe.slice(0, 7), 'INSTALACION', m, venceAlta, l.length ? 'Instalación: ' + l.map((x) => (x.desc || x.tipo) + ' ' + soles(x.monto)).join(' · ') : 'Instalación');
+    D.cargos[D.cargos.length - 1]._det = l;
+  });
   if (sv.deudaAnterior && Number(sv.deudaAnterior.monto) > 0 && /^\d{4}-\d{2}$/.test(sv.deudaAnterior.hasta)) {
     if (sv.deudaAnterior.porMeses) {               // (1.33.0) hacia atrás a la tarifa; el mes más antiguo lleva el resto
       repartoMeses(sv.deudaAnterior.monto, s1.TARIFA, sv.deudaAnterior.hasta).forEach((x) => cargo(s1, x.per, 'MENSUALIDAD', x.m, `${x.per}-${pad(dia)}`, '[AJUSTE] Deuda anterior'));
@@ -342,7 +351,7 @@ export const nombreCargo = (k) => (k.CONCEPTO === 'MENSUALIDAD' ? nombreServicio
 /** Versión corta para filas estrechas: "INTERNET", "CATV". */
 export const nombreCorto = (k) => nombreCargo(k).replace(/^SERVICIO\s+(DE\s+)?/i, '');
 /** Dentro de un mismo mes: INTERNET primero, luego CATV, luego lo demás. */
-const rangoServicio = (t) => (/INTERNET/i.test(t) ? 0 : /CATV|CABLE/i.test(t) ? 1 : 2);
+const rangoServicio = (t) => { const s = String(t).toUpperCase().replace(/^SERVICIO DE /, '').replace(/^INSTALACI[OÓ]N /, ''); return /^INTERNET/.test(s) ? 0 : /^(CATV|TV CABLE|CABLE)/.test(s) ? 1 : 2; };
 export const ordenCargos = (a, b) => String(a.PERIODO).slice(0, 7).localeCompare(String(b.PERIODO).slice(0, 7)) ||
   rangoServicio(nombreCargo(a)) - rangoServicio(nombreCargo(b)) || String(a.CONCEPTO).localeCompare(String(b.CONCEPTO));
 

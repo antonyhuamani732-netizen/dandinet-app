@@ -752,9 +752,7 @@ async function vCobrar(id) {
       <p id="avisoMonto" class="aviso" hidden></p>
       <label>Método<select id="metodo">${metodosPago().map((m) => `<option>${esc(m)}</option>`).join('')}</select></label>
       <label id="opWrap">N° de operación<input id="operacion" inputmode="numeric" autocomplete="off"></label>
-      <label id="fotoWrap" class="foto"><span class="etq-ic">${ic('camara')}Foto del voucher (opcional)</span>
-        <input id="foto" type="file" accept="image/*" capture="environment"></label>
-      <img id="fotoPrev" class="foto-prev" hidden alt="Voucher">
+      <div id="fotoWrap">${campoVoucher('vc')}</div>
       <label>Observación<input id="obs" maxlength="200" placeholder="Opcional (ej.: pagó solo el cable)"></label>
       <button class="btn grande verde" id="btnCobrar">${ic('check')}Registrar cobro</button>
       <a class="btn secundario" href="#/cliente/${esc(id)}">Cancelar</a>
@@ -806,12 +804,7 @@ async function vCobrar(id) {
     const ef = $('#metodo').value === 'Efectivo';
     $('#opWrap').style.display = ef ? 'none' : ''; $('#fotoWrap').style.display = ef ? 'none' : '';
   };
-  let fotoData = '';
-  $('#foto').onchange = async (e) => {
-    const f = e.target.files[0]; if (!f) return;
-    try { fotoData = await comprimirImagen(f); $('#fotoPrev').src = fotoData; $('#fotoPrev').hidden = false; }
-    catch (err) { aviso('No se pudo leer la foto.', 'error'); }
-  };
+  const voucher = prepararVoucher('vc', $('#operacion'));
   $('#metodo').onchange();
   recalc();
 
@@ -834,7 +827,7 @@ async function vCobrar(id) {
     const op = {
       tipo: 'COBRO', idCliente: id, cargos: cargosSel.map((k) => k.ID_CARGO), monto, metodo,
       operacion: $('#operacion').value.trim(), obs: $('#obs').value.trim(), fechaPago: hoyISO(),
-      foto: metodo === 'Efectivo' ? '' : fotoData,
+      foto: metodo === 'Efectivo' ? '' : voucher.valor(),
       reciboProvisional: await siguienteProvisional(PERFIL.iniciales),
       // copia para mostrar el comprobante aunque no haya señal
       vista: { cliente: c.NOMBRES, doc: c.DNI_RUC, zona: c.ZONA, telefono: c.TELEFONO, usuario: PERFIL.nombre,
@@ -927,9 +920,16 @@ function vPago(nro) {
     const items = det.flatMap((d) => { const k = cu.cargos.find((x) => x.ID_CARGO === d.ID_CARGO) || {};
       const l = { per: String(k.PERIODO || '').slice(0, 7), periodo: txtPeriodo(k.PERIODO), base: nombreCorto(k), monto: Number(d.MONTO_APLICADO), parcial: Number(d.MONTO_APLICADO) < Number(k.MONTO) - 0.004 };
       // instalación cobrada completa: un renglón por gasto (mano de obra, materiales…), igual que en el PDF
+      // (1.34.0) con detalle por material (cantidad × precio y comentario) si lo hay
+      const dc = k.CONCEPTO === 'INSTALACION' && !l.parcial ? (D.detalleCargos || []).filter((x) => x.ID_CARGO === k.ID_CARGO).sort((a, b) => a.ITEM - b.ITEM) : [];
+      if (dc.length && Math.abs(dc.reduce((t, x) => t + Number(x.MONTO), 0) - Number(k.MONTO)) < 0.01) {
+        const pre = /CATV|CABLE/i.test(nombreServicio(k.PLAN)) && !/INTERNET/i.test(k.PLAN) ? 'INSTALACIÓN TV CABLE · ' : /INTERNET/i.test(k.PLAN) ? 'INSTALACIÓN INTERNET · ' : 'INSTALACIÓN · ';
+        return dc.map((x) => Object.assign({}, l, { monto: Number(x.MONTO), base: pre + String(x.DESCRIPCION || x.TIPO).toUpperCase() +
+          (Number(x.CANTIDAD) !== 1 ? ` (${Number(x.CANTIDAD)} × ${soles(x.P_UNIT)})` : '') + (x.COMENTARIO ? ' - ' + x.COMENTARIO : '') }));
+      }
       const partes = k.CONCEPTO === 'INSTALACION' && !l.parcial ? detalleInstalacion(k.OBS, k.MONTO) : null;
       return partes ? partes.map((x) => Object.assign({}, l, { base: 'INSTALACIÓN · ' + x.concepto, monto: x.monto })) : [l]; });
-    const rango = (t) => (/INTERNET/i.test(t) ? 0 : /CATV|CABLE/i.test(t) ? 1 : 2);
+    const rango = (t) => { const s = String(t).toUpperCase().replace(/^SERVICIO DE /, '').replace(/^INSTALACI[OÓ]N /, ''); return /^INTERNET/.test(s) ? 0 : /^(CATV|TV CABLE|CABLE)/.test(s) ? 1 : 2; };
     items.sort((a, b) => a.per.localeCompare(b.per) || rango(a.base) - rango(b.base));
     vista().querySelector('table.periodos thead').innerHTML = '<tr><th>Mes</th><th>Concepto</th><th>Importe</th></tr>';
     tb.innerHTML = items.map((l) => `<tr><td>${esc(l.periodo)}</td><td>${esc(l.base)}${l.parcial ? ' <small>(parcial)</small>' : ''}</td><td>${soles(l.monto)}</td></tr>`).join('');
@@ -1304,6 +1304,67 @@ function vConfig() {
 }
 
 /** Reduce la foto (máx. 1280 px, JPEG 70 %) para que pese ~150 KB y viaje rápido. */
+// ---- VOUCHER (Yape, Plin, transferencia): foto, galería o pegar (1.34.0) --------------------
+/** Campo de voucher reutilizable: Tomar foto · Galería / archivo · Pegar (Ctrl+V o botón). */
+const campoVoucher = (p) => `<div class="voucher" id="${p}Wrap">
+  <span class="etq-ic">${ic('camara')}Voucher (opcional) ${ayuda('Voucher', 'Puede tomar la foto, elegir la captura de Yape desde la galería o pegarla.\nEn la computadora: copie la captura y presione Ctrl+V en esta pantalla.\nSi copia el texto de la operación de Yape y lo pega, el N° de operación se llena solo.')}</span>
+  <div class="voucher-botones">
+    <label class="btn mini">${ic('camara')}Tomar foto<input id="${p}Cam" type="file" accept="image/*" capture="environment" class="oculto-input"></label>
+    <label class="btn mini">${ic('imagen')}Galería / archivo<input id="${p}Arch" type="file" accept="image/*" class="oculto-input"></label>
+    <button type="button" class="btn mini" id="${p}Pegar">${ic('pegar')}Pegar</button>
+  </div>
+  <div class="voucher-zona" id="${p}Zona" contenteditable="true" role="textbox" aria-label="Pegue aquí la captura o el texto del voucher" hidden></div>
+  <div class="voucher-prev" id="${p}Prev" hidden><img alt="Voucher"><button type="button" class="mini" id="${p}Quitar">${ic('cerrar')}Quitar</button></div>
+</div>`;
+
+/**
+ * Activa el campo de voucher. opInput: input del N° de operación (se llena si se pega texto con 6–12 dígitos).
+ * Devuelve { valor() } con la imagen comprimida (data URL) o ''.
+ */
+function prepararVoucher(p, opInput) {
+  let data = '';
+  const prev = $('#' + p + 'Prev'), zona = $('#' + p + 'Zona');
+  const poner = async (blob) => {
+    try { data = await comprimirImagen(blob); prev.querySelector('img').src = data; prev.hidden = false; zona.hidden = true; aviso('Voucher listo.'); }
+    catch (e) { aviso('No se pudo leer la imagen.', 'error'); }
+  };
+  const texto = (t) => {
+    const m = /(?:^|\D)(\d{6,12})(?:\D|$)/.exec(String(t || ''));
+    if (m && opInput && !opInput.value) { opInput.value = m[1]; aviso('N° de operación pegado.'); return true; }
+    return false;
+  };
+  const deArchivo = (e) => { const f = e.target.files[0]; if (f) poner(f); e.target.value = ''; };
+  $('#' + p + 'Cam').onchange = deArchivo; $('#' + p + 'Arch').onchange = deArchivo;
+  $('#' + p + 'Quitar').onclick = () => { data = ''; prev.hidden = true; prev.querySelector('img').removeAttribute('src'); };
+  // pegar con Ctrl+V (PC) o "Pegar" del celular en la zona: imagen → voucher; texto → N° de operación
+  const alPegar = (e) => {
+    if (!document.body.contains(prev)) { document.removeEventListener('paste', alPegar); return; }
+    const items = [...((e.clipboardData && e.clipboardData.items) || [])];
+    const img = items.find((x) => x.kind === 'file' && /^image\//.test(x.type));
+    const enCampo = e.target && /^(INPUT|TEXTAREA)$/.test(e.target.tagName);
+    if (img) { e.preventDefault(); poner(img.getAsFile()); return; }
+    if (!enCampo && texto(e.clipboardData && e.clipboardData.getData('text'))) e.preventDefault();
+    if (e.target === zona) { e.preventDefault(); zona.textContent = ''; }
+  };
+  document.addEventListener('paste', alPegar);
+  $('#' + p + 'Pegar').onclick = async () => {
+    try {
+      if (!navigator.clipboard || !navigator.clipboard.read) throw new Error('sin api');
+      for (const it of await navigator.clipboard.read()) {
+        const tipo = it.types.find((t) => /^image\//.test(t));
+        if (tipo) return poner(await it.getType(tipo));
+        if (it.types.includes('text/plain') && texto(await (await it.getType('text/plain')).text())) return;
+      }
+      aviso('No hay una imagen copiada. Copie la captura de Yape y vuelva a tocar "Pegar".', 'error');
+    } catch (e) {
+      // el navegador no deja leer el portapapeles: se pega a mano en la zona
+      zona.hidden = false; zona.focus();
+      aviso('Mantenga presionado el recuadro y elija "Pegar".');
+    }
+  };
+  return { valor: () => data };
+}
+
 function comprimirImagen(archivo) {
   return new Promise((ok, mal) => {
     const img = new Image(), url = URL.createObjectURL(archivo);
@@ -2362,6 +2423,10 @@ const telOk = (v) => /^9\d{8}$/.test(v);
 
 // Alta y edición de cliente por pasos: 1 Cliente · 2 Servicio · 3 WiFi/Router · 4 Cobro inicial (editar: 1 y 3).
 const INST_CONCEPTOS = ['Mano de obra', 'Instalación', 'Accesorios', 'Materiales', 'Equipo (ONU / router)', 'Otro'];
+// (1.34.0) gastos de instalación con detalle: tipo, descripción (con sugerencias), cantidad, precio unitario y comentario
+const INST_TIPOS = ['Mano de obra', 'Material', 'Equipo', 'Otro'];
+const INST_SUGERENCIAS = ['Instalación', 'Cable drop (fibra)', 'Cable coaxial', 'Conector', 'Conector F', 'Divisor', 'ONU', 'Router', 'Roseta', 'Patch cord',
+  'Grapas', 'Cinta aislante', 'Tarugos y tornillos', 'Templador', 'Caja terminal', 'Fuente de poder', 'Antena'];
 const AYUDA_PRORRATEO = 'El primer mes se cobra solo por los días que quedan, desde el día de instalación.\n' +
   'Ej.: plan S/ 50, instala el 20 de octubre (31 días) → 12 días → 50 × 12 ÷ 31 = S/ 19.35.\nDesde el mes siguiente paga el mes completo.';
 const AYUDA_DUO = 'Plan con TV (INTERNET + CATV): el sistema lo guarda como dos servicios que se cobran y cortan juntos.\n' +
@@ -2404,7 +2469,7 @@ function vFormCliente(id) {
       <div class="tarjeta-form"><h3 class="tit-ic">${ic('router')}Servicio a contratar</h3>
       <label>Plan *<select id="s_plan"><option value="">— elegir —</option>${planes.map((p) => `<option data-t="${Number(p.TARIFA)}">${esc(p.PLAN)}</option>`).join('')}</select></label>
       <div class="dos"><label>Precio al mes (S/) *<input id="s_tarifa" type="number" step="0.10" inputmode="decimal"></label>
-        <label>Inicio<input id="s_inicio" type="date" value="${hoyISO()}" min="${sumarMesTxt(hoyISO().slice(0, 7), -36)}-01"></label></div>
+        <label>Fecha de instalación<input id="s_inicio" type="date" value="${hoyISO()}" max="${hoyISO()}" min="${sumarMesTxt(hoyISO().slice(0, 7), -36)}-01"></label></div>
       <label class="check"><input type="checkbox" id="s_antiguo"> Ya tenía servicio (cliente antiguo) ${ayuda('Cliente antiguo', AYUDA_DEUDA_ANT)}</label>
       <div id="s_antWrap" hidden><div class="dos"><label>Debe hasta (mes)<input id="s_antHasta" type="month" value="${sumarMesTxt(hoyISO().slice(0, 7), -1)}" max="${sumarMesTxt(hoyISO().slice(0, 7), -1)}"></label>
         <label>Deuda anterior (S/)<input id="s_antMonto" type="number" min="0" step="0.10" inputmode="decimal"></label></div>
@@ -2431,14 +2496,21 @@ function vFormCliente(id) {
     </div>
 
     ${editar ? '' : `<div class="paso" data-paso="cobro" hidden>
+      <div class="tarjeta-form"><label class="tit-ic">${ic('calendario')}Fecha de instalación ${ayuda('Fecha de instalación', 'El día en que se instaló el servicio. Desde esa fecha se cobra el primer mes (por los días que quedan) y vence la instalación.\nEs la misma fecha del paso Servicio: si la cambia aquí, cambia allá.')}
+        <input id="cbFechaInst" type="date" max="${hoyISO()}" min="${sumarMesTxt(hoyISO().slice(0, 7), -36)}-01"></label></div>
       <div class="tarjeta-form"><h3 class="tit-ic">${ic('calculadora')}Primer mes ${ayuda('Primer mes por días', AYUDA_PRORRATEO + '\n\nPuede cambiar el monto si se acordó otro precio con el cliente: toque la cifra y escriba. El botón de flechas vuelve al cálculo.')}</h3><div id="cbMeses"></div></div>
-      <div class="tarjeta-form"><h3 class="tit-ic">${ic('ajustes')}Instalación y gastos ${ayuda('Instalación', 'Opcional. Agregue lo que se cobra por la instalación: mano de obra, accesorios, materiales…\nSe suma en un solo cargo "Instalación" y el detalle queda anotado.')}</h3>
-        <ul class="lista-limpia" id="cbInst"></ul><button type="button" class="mini" id="cbMas">${ic('agregar')}Agregar gasto</button></div>
+      <div class="tarjeta-form"><h3 class="tit-ic">${ic('ajustes')}Instalación y gastos ${ayuda('Instalación', 'Opcional. Anote cada gasto: mano de obra, materiales (ej. 20 m de cable a S/ 1.50), equipos u otro gasto con su comentario.\nCada servicio (internet y TV cable) tiene su propia instalación.\nEl cliente ve cada renglón en su recibo.')}</h3>
+        <datalist id="instSug">${INST_SUGERENCIAS.map((x) => `<option value="${esc(x)}">`).join('')}</datalist>
+        <div class="inst-bloque" data-serv="inet"><h4 class="inst-tit" id="cbInstTitInet">Internet</h4><ul class="lista-limpia inst-lista" id="cbInst"></ul>
+          <div class="inst-pie"><button type="button" class="mini" id="cbMas">${ic('agregar')}Agregar gasto</button><b id="cbInstTotInet"></b></div></div>
+        <div class="inst-bloque" data-serv="catv" id="cbInstCatvWrap" hidden><h4 class="inst-tit">TV cable</h4><ul class="lista-limpia inst-lista" id="cbInstCatv"></ul>
+          <div class="inst-pie"><button type="button" class="mini" id="cbMasCatv">${ic('agregar')}Agregar gasto</button><b id="cbInstTotCatv"></b></div></div></div>
       <div class="resumen-conv total-hoy">A cobrar al instalar <b id="cbTotal">S/ 0.00</b><small id="cbNota"></small></div>
       <div class="tarjeta-form"><label class="check"><input type="checkbox" id="cbCobrar" checked> Cobrar ahora ${ayuda('Cobrar ahora', 'El recibo se hace en este momento, con o sin señal: no hay que esperar a que el cliente aparezca.\nSe envía solo junto con el alta y el número oficial (R-…) llega al sincronizar.\nSi el cliente paga menos, cambie el monto: se aplica primero al primer mes y luego a la instalación.')}</label>
-        <div id="cbPago"><div class="filtros"><label>Método<select id="cbMetodo">${metodosPago().map((m) => `<option>${esc(m)}</option>`).join('')}</select></label>
+        <div id="cbPago"><label>Fecha del pago<input id="cbFechaPago" type="date" value="${hoyISO()}" max="${hoyISO()}"></label>
+          <div class="filtros"><label>Método<select id="cbMetodo">${metodosPago().map((m) => `<option>${esc(m)}</option>`).join('')}</select></label>
           <label>Monto recibido<input id="cbMonto" type="number" min="0" step="0.10" inputmode="decimal"></label></div>
-          <label id="cbOpWrap">N° de operación<input id="cbOperacion" inputmode="numeric" autocomplete="off"></label></div></div>
+          <div id="cbOpWrap"><label>N° de operación<input id="cbOperacion" inputmode="numeric" autocomplete="off"></label>${campoVoucher('cbv')}</div></div></div>
     </div>`}
 
     <div class="nav-pasos"><button class="btn" id="pAtras">${ic('atras')}Atrás</button><button class="btn verde" id="pSig">Siguiente${ic('flecha')}</button></div>
@@ -2541,21 +2613,34 @@ function vFormCliente(id) {
   }
 
   // ---- cobro inicial: primer mes por días + instalación con detalle ----
-  const agregarGasto = (concepto = 'Mano de obra', monto = '') => {
+  const agregarGasto = (serv = 'inet', tipo = 'Mano de obra', desc = '', cant = 1, pu = '') => {
     const li = document.createElement('li'); li.className = 'gasto';
-    li.innerHTML = `<select aria-label="Concepto">${INST_CONCEPTOS.map((x) => `<option ${x === concepto ? 'selected' : ''}>${esc(x)}</option>`).join('')}</select>
-      <input type="number" step="0.10" inputmode="decimal" placeholder="S/ 0.00" value="${esc(monto)}" aria-label="Monto">
-      <button type="button" class="mini" aria-label="Quitar">${ic('cerrar')}</button>`;
-    li.querySelector('button').onclick = () => { li.remove(); pintarCobro(); };
+    li.innerHTML = `<div class="g-fila1"><select class="g-tipo" aria-label="Tipo de gasto">${INST_TIPOS.map((x) => `<option ${x === tipo ? 'selected' : ''}>${esc(x)}</option>`).join('')}</select>
+        <input class="g-desc" list="instSug" placeholder="Descripción (ej. cable coaxial)" value="${esc(desc)}" aria-label="Descripción">
+        <button type="button" class="mini g-quitar" aria-label="Quitar gasto">${ic('cerrar')}</button></div>
+      <div class="g-fila2"><label>Cant.<input class="g-cant" type="number" min="0" step="0.5" inputmode="decimal" value="${esc(cant)}"></label>
+        <label>P. unit. (S/)<input class="g-pu" type="number" min="0" step="0.10" inputmode="decimal" placeholder="0.00" value="${esc(pu)}"></label>
+        <span class="g-sub" aria-live="polite"></span></div>
+      <input class="g-com" maxlength="150" placeholder="Comentario (opcional, lo ve el cliente)" aria-label="Comentario">`;
+    li.querySelector('.g-quitar').onclick = () => { li.remove(); pintarCobro(); };
     li.querySelectorAll('input, select').forEach((x) => { x.oninput = pintarCobro; x.onchange = pintarCobro; });
-    $('#cbInst').appendChild(li);
+    $(serv === 'catv' ? '#cbInstCatv' : '#cbInst').appendChild(li);
+    li.querySelector('.g-desc').focus();
   };
-  const gastos = () => [...vista().querySelectorAll('#cbInst .gasto')].map((li) => ({ concepto: li.querySelector('select').value, monto: r2(Number(li.querySelector('input').value || 0)) })).filter((g) => g.monto > 0);
+  // [{ servicio, tipo, descripcion, cantidad, pUnit, comentario, monto }] de los bloques visibles
+  const gastos = () => [...vista().querySelectorAll('.inst-bloque:not([hidden]) .gasto')].map((li) => {
+    const cant = Number(li.querySelector('.g-cant').value || 0), pu = r2(Number(li.querySelector('.g-pu').value || 0));
+    const g = { servicio: li.closest('.inst-bloque').dataset.serv, tipo: li.querySelector('.g-tipo').value, descripcion: li.querySelector('.g-desc').value.trim(),
+      cantidad: cant, pUnit: pu, comentario: li.querySelector('.g-com').value.trim(), monto: r2(cant * pu) };
+    li.querySelector('.g-sub').textContent = g.monto > 0 ? soles(g.monto) : '';
+    return g;
+  }).filter((g) => g.monto > 0);
   // el técnico puede cambiar el monto del primer mes (precio acordado); si cambia el plan o la fecha, vuelve al cálculo
-  let manualPM = {}, baseManual = '';
+  let manualPM = {}, baseManual = '', voucherAlta = null;
   function pintarCobro() {
     if (editar) return;
     const s = servicio(), fe = $('#s_inicio').value || hoyISO(), dia = Number(fe.slice(8, 10));
+    if ($('#cbFechaInst')) { $('#cbFechaInst').value = fe; $('#cbFechaInst').readOnly = $('#s_inicio').readOnly; }
     const base = [s.plan, s.tarifa, s.catv ? s.catv.tarifa : '', fe].join('|');
     if (base !== baseManual) { manualPM = {}; baseManual = base; }
     const prorr = D.config.ProrratearAlta !== 'No' && dia > 1;
@@ -2576,7 +2661,12 @@ function vFormCliente(id) {
   }
   function totalesCobro() {
     const prim = [...vista().querySelectorAll('#cbMeses .pm-in')].reduce((t, x) => t + r2(Math.max(0, Number(x.value || 0))), 0);
-    const inst = gastos().reduce((t, g) => t + g.monto, 0);
+    const sv = servicio(), lg = gastos(), inst = lg.reduce((t, g) => t + g.monto, 0);
+    $('#cbInstCatvWrap').hidden = !sv.catv;
+    $('#cbInstTitInet').textContent = sv.catv ? 'Internet' : (nombreServicio(sv.plan) || 'Servicio').replace(/^SERVICIO DE /, '');
+    const totDe = (k) => lg.filter((g) => g.servicio === k).reduce((t, g) => t + g.monto, 0);
+    $('#cbInstTotInet').textContent = totDe('inet') ? 'Total ' + soles(totDe('inet')) : '';
+    $('#cbInstTotCatv').textContent = totDe('catv') ? 'Total ' + soles(totDe('catv')) : '';
     $('#cbTotal').textContent = soles(prim + inst);
     // el monto a cobrar sigue al total mientras el técnico no lo cambie a mano
     if ($('#cbMonto') && !$('#cbMonto').dataset.mano) $('#cbMonto').value = r2(prim + inst).toFixed(2);
@@ -2585,10 +2675,17 @@ function vFormCliente(id) {
       ($('#s_antiguo') && $('#s_antiguo').checked ? ` · Cliente antiguo: además debe${ant > 0 ? ' la deuda anterior ' + soles(ant) + ' y' : ''} los meses hasta hoy (cóbrelos desde Cobrar).` : '');
   }
   if (!editar) {
-    $('#cbMas').onclick = () => { agregarGasto(); };
+    $('#cbMas').onclick = () => { agregarGasto('inet'); };
+    $('#cbMasCatv').onclick = () => { agregarGasto('catv'); };
     $('#cbMonto').oninput = () => { $('#cbMonto').dataset.mano = '1'; };
     const verPago = () => { $('#cbPago').hidden = !$('#cbCobrar').checked; $('#cbOpWrap').hidden = $('#cbMetodo').value === 'Efectivo'; };
     $('#cbCobrar').onchange = verPago; $('#cbMetodo').onchange = verPago; verPago();
+    voucherAlta = prepararVoucher('cbv', $('#cbOperacion'));
+    // la fecha de instalación del paso de cobro es la misma del paso Servicio
+    $('#cbFechaInst').onchange = () => {
+      const v = $('#cbFechaInst').value; if (!v || $('#s_inicio').readOnly) return;
+      $('#s_inicio').value = v; $('#s_inicio').dispatchEvent(new Event('change', { bubbles: true })); pintarCobro();
+    };
     // cliente antiguo: el inicio es el mes siguiente a su deuda (mes completo); la deuda va en un solo cargo
     const verAntiguo = () => {
       const on = $('#s_antiguo').checked, h = $('#s_antHasta').value;
@@ -2687,12 +2784,14 @@ function vFormCliente(id) {
     // baja la deuda al instante en el celular y el servidor cambia los códigos por los reales al recibirlo.
     const pm = [...vista().querySelectorAll('#cbMeses .pm-in')].map((x) => ({ k: x.dataset.k, m: r2(Math.max(0, Number(x.value || 0))) }));
     const per = fe.slice(0, 7), lineas = pm.map((x) => ({ SALDO: x.m, per, concepto: x.k === 'catv' ? 'TV CABLE' : nombreServicio(s.plan) || 'INTERNET' }))
-      .concat(inst.length ? [{ SALDO: r2(inst.reduce((t, g) => t + g.monto, 0)), per, concepto: 'INSTALACIÓN' }] : []);
+      .concat(inst.map((g) => ({ SALDO: g.monto, per, concepto: (g.servicio === 'catv' ? 'INSTALACIÓN TV CABLE · ' : /INTERNET/i.test(s.plan) ? 'INSTALACIÓN INTERNET · ' : 'INSTALACIÓN · ') +
+        (g.descripcion || g.tipo).toUpperCase() + (g.cantidad !== 1 ? ` (${g.cantidad} × ${soles(g.pUnit)})` : '') })));
     const idProv = 'NUEVO-' + op.idSolicitud, ksProv = D.cargos.filter((k) => k.ID_CLIENTE === idProv);
     const perIni = ksProv.filter((k) => k.CONCEPTO === 'MENSUALIDAD').map((k) => String(k.PERIODO).slice(0, 7)).sort()[0];
     const cargosIni = ksProv.filter((k) => k.CONCEPTO === 'INSTALACION' || (k.CONCEPTO === 'MENSUALIDAD' && String(k.PERIODO).slice(0, 7) === perIni)).map((k) => k.ID_CARGO);
-    const cobro = { tipo: 'COBRO', idCliente: idProv, cargos: cargosIni.length ? cargosIni : ['ALTA:' + op.idSolicitud], monto, metodo, operacion: $('#cbOperacion').value.trim(), obs: 'Cobro al instalar',
-      fechaPago: hoyISO(), reciboProvisional: await siguienteProvisional(PERFIL.iniciales), refAlta: op.idSolicitud,
+    const fotoAlta = metodo === 'Efectivo' || !voucherAlta ? '' : voucherAlta.valor();
+    const cobro = { tipo: 'COBRO', idCliente: idProv, foto: fotoAlta, cargos: cargosIni.length ? cargosIni : ['ALTA:' + op.idSolicitud], monto, metodo, operacion: $('#cbOperacion').value.trim(), obs: 'Cobro al instalar',
+      fechaPago: $('#cbFechaPago').value || hoyISO(), reciboProvisional: await siguienteProvisional(PERFIL.iniciales), refAlta: op.idSolicitud,
       vista: { cliente: d.NOMBRES, doc: d.DNI_RUC, zona: d.ZONA, telefono: d.TELEFONO, usuario: PERFIL.nombre, saldoAntes: r2(lineas.reduce((t, l) => t + l.SALDO, 0)),
         detalle: repartir(lineas, monto).map((x) => ({ periodo: txtPeriodo(x.cargo.per), per: x.cargo.per, concepto: x.cargo.concepto, aplicado: x.aplicado, parcial: x.parcial })) } };
     await encolar(cobro);
@@ -3725,13 +3824,14 @@ async function vOrdenes() {
     <div id="oLista"></div>`;
   const fila = (o) => {
     const hechos = o.items.filter((x) => x.estado !== 'Pendiente').length, tv = OT_VISUAL[o.tipo] || ['documento', 'gris'];
-    const esHoy = o.estado === 'Pendiente' && fechaOrden(o) === hoy, z = zonaOrden(o);
+    const esHoy = o.estado === 'Pendiente' && fechaOrden(o) === hoy, atr = atrasoOrden(o), p = paraOrden(o);
+    // (1.34.0) para quién y qué hacer, en una rejilla fija (ícono | texto | estado): ya no se descuadra
     return `<li class="ot-fila"><a href="#/orden/${encodeURIComponent(o.ref)}"><span class="ta-ic c-${tv[1]}">${ic(tv[0])}</span>
-      <div><b>${esc(OT_NOMBRE[o.tipo] || o.tipo)}</b>${esHoy ? ' <span class="chip e-porvencer">Hoy</span>' : ''}
-      <small>${esc(o.id)} · ${esc(txtFecha(fechaOrden(o)))}${o.datos && o.datos.hora ? ' ' + esc(o.datos.hora) : ''}${z ? ' · ' + ic('mapa') + esc(z) : ''}</small>
-      <small>${esc(o.detalle)}</small>
-      <small>${hechos} de ${o.items.length} resuelto(s)${o.local ? ' · sin enviar' : ''}</small></div>
-      <div class="der"><span class="chip ${chipOt(o.estado)}">${esc(o.estado)}</span></div></a></li>`;
+      <div class="ot-txt"><b class="ot-quien">${esc(p.quien)}</b>
+      <span class="ot-que">${esc(p.que)}</span>
+      ${p.donde ? `<small>${ic('ubicacion')}${esc(p.donde)}</small>` : ''}
+      <small>${esc(OT_NOMBRE[o.tipo] || o.tipo)} · ${esc(o.id)} · ${esc(txtFecha(fechaOrden(o)))}${o.datos && o.datos.hora ? ' ' + esc(o.datos.hora) : ''}${o.items.length > 1 ? ` · ${hechos} de ${o.items.length} resuelto(s)` : ''}${o.local ? ' · sin enviar' : ''}</small></div>
+      <div class="der"><span class="chip ${chipOt(o.estado)}">${esc(o.estado)}</span>${esHoy ? '<span class="chip e-porvencer">Hoy</span>' : atr ? `<span class="chip e-moroso">Atrasada ${atr} d</span>` : ''}</div></a></li>`;
   };
   // pendientes agrupadas por zona (las de hoy primero dentro de cada zona)
   const porZona = (lista) => {
@@ -3763,6 +3863,30 @@ async function vOrdenes() {
 /** Ícono y color de cada tipo de orden. */
 const OT_VISUAL = { CAMBIO_PLAN: ['ajustes', 'violeta'], ORDEN_CORTE: ['cortar', 'rojo'], RUTA_CORTE: ['mapa', 'rojo'], ORDEN_SERVICIO: ['router', 'azul'], ORDEN_LIBRE: ['lista', 'gris'] };
 /** Zona de una orden: la de la orden libre o la de los clientes de su foto. */
+/**
+ * (1.34.0) Para quién es la orden y qué hay que hacer (como un recordatorio): { quien, donde, tel, que, n }.
+ * Toma la foto guardada en la orden (snap) y, si falta algo, la ficha actual del cliente.
+ */
+function paraOrden(o) {
+  const d = o.datos || {}, its = (o.items || []).filter((it) => it.idCliente || it.snap);
+  const cli = (it) => Object.assign({}, snapshotLocal(it.idCliente, it.idServ), Object.fromEntries(Object.entries(it.snap || {}).filter(([, v]) => v !== '' && v !== undefined)));
+  if (o.tipo === 'ORDEN_LIBRE') {
+    return { quien: d.nombre || 'Sin cliente registrado', donde: [d.dir, d.ref ? `(${d.ref})` : '', d.zona].filter(Boolean).join(' · '), tel: d.tel || '',
+      que: d.titulo + (o.items.length ? ` · ${o.items.length} tarea(s)` : ''), n: 1 };
+  }
+  const p = its.map(cli), c = p[0] || {};
+  const nombres = [...new Set(p.map((x) => x.n).filter(Boolean))];
+  const deuda = c.deuda ? ` · debe ${soles(c.deuda)}${c.meses ? ' (' + c.meses + ' mes' + (c.meses === 1 ? '' : 'es') + ')' : ''}` : '';
+  const que = o.tipo === 'RUTA_CORTE' ? `Cortar ${p.length} servicio(s)`
+    : o.tipo === 'ORDEN_CORTE' ? 'Cortar el servicio' + (c.plan ? ' de ' + nombreServicio(c.plan).replace(/^SERVICIO DE /i, '') : '') + deuda
+    : o.tipo === 'ORDEN_SERVICIO' ? [d.trabajo, d.motivo].filter(Boolean).join(': ') || o.detalle || 'Visita técnica'
+    : o.tipo === 'CAMBIO_PLAN' ? `Cambio de plan: ${d.planAnt || nombreServicio(c.plan || '')} → ${d.plan || ''}` : (o.detalle || '');
+  return { quien: o.tipo === 'RUTA_CORTE' && nombres.length > 1 ? `${nombres.length} clientes: ${nombres.slice(0, 3).join(', ')}${nombres.length > 3 ? '…' : ''}` : (nombres[0] || 'Cliente'),
+    donde: o.tipo === 'RUTA_CORTE' && nombres.length > 1 ? zonaOrden(o) : [c.dir, c.ref ? `(${c.ref})` : '', c.zona].filter(Boolean).join(' · '),
+    tel: o.tipo === 'RUTA_CORTE' && nombres.length > 1 ? '' : (c.tel || ''), que, n: nombres.length };
+}
+/** Días de atraso de una orden pendiente (0 si es de hoy o futura). */
+const atrasoOrden = (o) => { const f = fechaOrden(o), h = hoyISO(); return o.estado === 'Pendiente' && f && f < h ? Math.round((Date.parse(h) - Date.parse(f)) / 864e5) : 0; };
 const zonaOrden = (o) => String((o.datos && o.datos.zona) || [...new Set((o.items || []).map((it) => (it.snap || {}).zona).filter(Boolean))].join(', ') || '');
 
 /** HTML del documento (misma plantilla que el recibo PDF). */
@@ -3899,8 +4023,21 @@ async function vOrden(ref) {
   const o = (await ordenesLocales()).find((x) => x.ref === ref || x.id === ref || x.solicitud === ref);
   if (!o) { vista().innerHTML = '<p class="error">Orden no encontrada. Sincronice e intente de nuevo.</p><a class="btn" href="#/ordenes">Volver</a>'; return; }
   const refEnvio = o.local ? o.solicitud : o.id;
-  vista().innerHTML = `<div class="no-imprimir barra-doc">
-      <a class="mini" href="#/ordenes">${ic('atras')}Registro</a>
+  const p = paraOrden(o), atr = atrasoOrden(o);
+  vista().innerHTML = `<a class="volver no-imprimir" href="#/ordenes">${ic('atras')}Órdenes</a>
+    <section class="ot-recordatorio no-imprimir" aria-label="Resumen de la orden">
+      <div class="ot-rec-cab"><span class="chip ${chipOt(o.estado)}">${esc(o.estado)}</span>${atr ? `<span class="chip e-moroso">Atrasada ${atr} día(s)</span>` : fechaOrden(o) === hoyISO() && o.estado === 'Pendiente' ? '<span class="chip e-porvencer">Para hoy</span>' : ''}
+        <small>${esc(OT_NOMBRE[o.tipo] || o.tipo)} · ${esc(o.id)}</small></div>
+      <dl class="ot-rec">
+        <dt>Para</dt><dd><b>${esc(p.quien)}</b></dd>
+        <dt>Qué hacer</dt><dd>${esc(p.que)}</dd>
+        ${p.donde ? `<dt>Dónde</dt><dd>${esc(p.donde)}</dd>` : ''}
+        <dt>Cuándo</dt><dd>${esc(txtFecha(fechaOrden(o)))}${o.datos && o.datos.hora ? ' · ' + esc(o.datos.hora) : ''}</dd>
+      </dl>
+      ${p.tel || (o.items.length === 1 && o.items[0].idCliente) ? `<div class="ot-rec-acc">${p.tel ? `<a class="btn" href="tel:${esc(p.tel)}">${ic('telefono')}Llamar</a>` : ''}
+        ${o.items.length === 1 && o.items[0].idCliente && D.porId[o.items[0].idCliente] ? `<a class="btn" href="#/cliente/${esc(o.items[0].idCliente)}">${ic('usuario')}Ficha</a>` : ''}</div>` : ''}
+    </section>
+    <div class="no-imprimir barra-doc">
       <button class="mini" id="dImprimir">${ic('descargar')}Imprimir / PDF</button>
       <button class="mini" id="dCompartir">${ic('compartir')}Compartir</button>
       <button class="mini" id="dDescargar">${ic('documento')}Descargar</button>

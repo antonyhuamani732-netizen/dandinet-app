@@ -327,6 +327,14 @@ input.buscador:not([type=checkbox]):not([type=radio]) {
 .fila .mini { margin-top: var(--e-1); min-height: 48px; }
 .foto { display: flex; flex-direction: column; }
 .foto input { padding: var(--e-3); background: var(--c-superficie-2); }
+.voucher { display: flex; flex-direction: column; gap: var(--e-2); margin: var(--e-2) 0; }
+.voucher-botones { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--e-2); }
+.voucher-botones .btn { position: relative; min-height: 56px; margin: 0; width: auto; flex-direction: column; gap: 2px; padding: var(--e-2); font-size: .85rem; line-height: 1.15; text-align: center; }
+.oculto-input { position: absolute; inset: 0; opacity: 0; width: 100%; height: 100%; cursor: pointer; }
+.voucher-zona { min-height: 64px; padding: var(--e-3); border: 2px dashed var(--c-linea); border-radius: var(--r-md); background: var(--c-superficie-2); color: var(--c-tinta-2); }
+.voucher-zona:empty::before { content: 'Mantenga presionado aquí y elija Pegar'; }
+.voucher-prev { display: flex; align-items: flex-start; gap: var(--e-3); }
+.voucher-prev img { max-width: 160px; max-height: 220px; border-radius: var(--r-md); border: 1px solid var(--c-linea); }
 .foto-prev { display: block; max-width: 160px; margin: var(--e-2) 0; border-radius: var(--r-md); border: 1px solid var(--c-linea); }
 .etq-ic { display: inline-flex; align-items: center; gap: var(--e-1); }
 .etq-ic .ic { width: 16px; height: 16px; }
@@ -496,7 +504,8 @@ nav.inferior .solo-pc { display: none; }
 @media print { .estado, .actualizar, .vista { margin-left: 0 !important; } }
 
 /* ---- Documentos imprimibles (órdenes, hojas de ruta). Plantilla del recibo PDF: colores --doc-* fijos ---- */
-.barra-doc { display: flex; flex-wrap: wrap; gap: var(--e-2); margin-bottom: var(--e-4); }
+.barra-doc { display: grid; grid-template-columns: repeat(auto-fill, minmax(132px, 1fr)); gap: var(--e-2); margin-bottom: var(--e-4); }
+.barra-doc .mini { justify-content: center; min-height: var(--toque-min); }
 .doc { background: var(--doc-blanco); color: var(--doc-tinta); border-radius: var(--r-lg); padding: var(--e-5) var(--e-4); box-shadow: var(--s-2);
   font-family: Arial, Helvetica, var(--f-sans); font-size: 13px; line-height: 1.4; }
 .doc a { color: var(--doc-azul-2); }
@@ -670,9 +679,19 @@ h3.tit-ic > .ic { width: 18px; height: 18px; }
 .nav-pasos .btn { margin: 0; }
 .resumen-duo { background: var(--c-superficie-2); border-radius: var(--r-md); padding: var(--e-2) var(--e-3); margin: var(--e-2) 0 var(--e-3); }
 .resumen-duo:empty { display: none; }
-#cbInst .gasto { display: grid; grid-template-columns: 1fr 96px var(--toque-min); gap: var(--e-2); align-items: center; }
-#cbInst .gasto select, #cbInst .gasto input { margin: 0; }
-#cbInst .gasto .mini { padding: 0; margin: 0; }
+.inst-bloque + .inst-bloque { margin-top: var(--e-4); padding-top: var(--e-3); border-top: 1px solid var(--c-linea); }
+.inst-tit { margin: 0 0 var(--e-2); font-size: 1rem; }
+.inst-pie { display: flex; justify-content: space-between; align-items: center; gap: var(--e-2); margin-top: var(--e-2); }
+.inst-lista .gasto { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, .75fr) minmax(0, 1fr);
+  grid-template-areas: "desc desc quitar" "tipo cant pu" "com com sub"; gap: var(--e-2); align-items: end; padding: var(--e-3); margin-bottom: var(--e-2);
+  border: 1px solid var(--c-linea); border-radius: var(--r-md); background: var(--c-superficie-2); }
+.inst-lista .gasto input, .inst-lista .gasto select { margin: 0; min-width: 0; }
+.g-fila1, .g-fila2 { display: contents; }
+.g-desc { grid-area: desc; } .g-tipo { grid-area: tipo; } .g-com { grid-area: com; }
+.g-fila2 label:nth-of-type(1) { grid-area: cant; } .g-fila2 label:nth-of-type(2) { grid-area: pu; }
+.g-fila2 label { margin: 0; font-size: .85rem; }
+.g-sub { grid-area: sub; font-weight: 700; text-align: right; align-self: center; font-variant-numeric: tabular-nums; }
+.g-quitar { grid-area: quitar; justify-self: end; align-self: center; padding: 0; margin: 0; min-width: var(--toque-min); }
 .total-hoy { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: var(--e-1) var(--e-3); }
 .total-hoy b { font-size: var(--t-2xl); color: var(--c-ok); }
 .total-hoy small { flex-basis: 100%; color: var(--c-tenue); }
@@ -699,9 +718,21 @@ h3.tit-ic > .ic { width: 18px; height: 18px; }
 .servicio.resaltar { outline: 3px solid var(--c-primario); outline-offset: 2px; }
 
 /* órdenes */
-.ot-fila a { align-items: flex-start; }
+.lista li.ot-fila a { display: grid; grid-template-columns: 36px minmax(0, 1fr) auto; align-items: start; justify-content: stretch; text-align: left; }
+.ot-txt { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.ot-quien { overflow-wrap: anywhere; }
+.ot-que { color: var(--c-tinta); }
+.ot-txt small { color: var(--c-tinta-2); overflow-wrap: anywhere; }
+.ot-recordatorio { padding: var(--e-4); margin-bottom: var(--e-4); border: 1px solid var(--c-linea); border-radius: var(--r-lg); background: var(--c-superficie); }
+.ot-rec-cab { display: flex; flex-wrap: wrap; align-items: center; gap: var(--e-2); margin-bottom: var(--e-3); }
+.ot-rec-cab small { color: var(--c-tinta-2); }
+.ot-rec { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: var(--e-2) var(--e-3); margin: 0; }
+.ot-rec dt { color: var(--c-tinta-2); font-weight: 600; }
+.ot-rec dd { margin: 0; overflow-wrap: anywhere; }
+.ot-rec-acc { display: flex; gap: var(--e-2); margin-top: var(--e-3); }
+.ot-rec-acc .btn { flex: 1; }
 .ot-fila .ta-ic { width: 36px; height: 36px; }
-.ot-fila small .ic { width: 13px; height: 13px; vertical-align: -2px; }
+.ot-fila small .ic { display: inline-block; width: 13px; height: 13px; vertical-align: -2px; margin-right: 2px; }
 h4.zona-tit { display: flex; align-items: center; gap: var(--e-2); margin: var(--e-4) 0 var(--e-2); font-size: var(--t-sm); color: var(--c-tinta-2); }
 h4.zona-tit .ic { width: 16px; height: 16px; color: var(--c-tenue); }
 h4.zona-tit .cuenta { padding: 0 var(--e-2); border-radius: var(--r-pildora); background: var(--c-superficie-2); font-size: var(--t-xs); }
