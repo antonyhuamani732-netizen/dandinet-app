@@ -441,9 +441,13 @@ export const mesAnterior = (ym) => { const a = Number(ym.slice(0, 4)), m = Numbe
 export function campanaActual() { const h = hoyISO(), ym = h.slice(0, 7); return Number(h.slice(8, 10)) >= 20 ? mesSiguiente(ym) : ym; }
 /** "SERVICIO DE INTERNET 20mbp" o "BASICO ANTENA" → "INTERNET"; CATV → "TV CABLE"; plan con ambos → "INTERNET + TV CABLE". */
 export const etiquetaServicio = (plan) => {
-  const n = nombreServicio(plan).toUpperCase(), tv = /CATV|CABLE|\bTV\b/.test(n), net = /INTERNET/.test(n);
-  // todo plan que no es de cable es internet (ej. "BASICO ANTENA")
-  return net && tv ? 'INTERNET + TV CABLE' : tv ? 'TV CABLE' : 'INTERNET';
+  const n = nombreServicio(plan).toUpperCase(), tv = /CATV|CABLE|\bTV\b/.test(n), net = /INTERNET/.test(n), iptv = /IPTV/.test(n);
+  // todo plan que no es de cable ni IPTV es internet (ej. "BASICO ANTENA")
+  const p = [];
+  if (net || (!tv && !iptv)) p.push('INTERNET');
+  if (tv) p.push('TV CABLE');
+  if (iptv) p.push('IPTV');
+  return p.join(' + ');
 };
 /**
  * Lo que se le cobra a un cliente en el aviso del mes ym: todo lo pendiente hasta ese mes (también el mes

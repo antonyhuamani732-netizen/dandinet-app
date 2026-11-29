@@ -187,7 +187,7 @@ function enrutar(op = {}) {
   document.querySelectorAll('nav.inferior a').forEach((a) => a.classList.toggle('activo', a.dataset.r === ruta));
   const v = { inicio: vInicio, buscar: vBuscar, cliente: vCliente, cobrar: vCobrar, recibo: vRecibo, cola: vCola,
     hoy: vHoy, cortar: vACortar, corte: vCorte, reactivar: vReactivar, cuenta: vCuenta, pago: vPago, ajustar: vAjustar, deudaant: vDeudaAnterior, ecuenta: vEstadoCuenta, convenio: vConvenio, convenios: vConvenios, ordenserv: vOrdenServicio, nuevaorden: vNuevaOrden, nuevoserv: vNuevoServicio, editserv: vEditarServicio, plan: vCambiarPlan, pausa: vPausa, ordenes: vOrdenes, orden: vOrden, movimientos: vMovimientos, negocio: vNegocio,
-    mas: vMas, mapa: vMapaGeneral, guia: vGuia, avisos: vAvisos, perfil: vPerfil, recordatorios: vRecordatorios, dashboard: vDashboard, config: vConfig, nuevo: vFormCliente, editar: vFormCliente, pppoe: vPPPoE, asignar: vAsignarPPPoE }[ruta] || vInicio;
+    mas: vMas, mapa: vMapaGeneral, guia: vGuia, avisos: vAvisos, perfil: vPerfil, recordatorios: vRecordatorios, dashboard: vDashboard, config: vConfig, nuevo: vFormCliente, editar: vFormCliente, sistema: vSistema, pppoe: vPPPoE, asignar: vAsignarPPPoE }[ruta] || vInicio;
   if (!op.conservar) { window.scrollTo(0, 0); cerrarModal(); }
   return Promise.resolve(v(decodeURIComponent(arg || ''))).catch((e) => { vista().innerHTML = `<p class="error">${esc(e.message)}</p>`; });
 }
@@ -336,6 +336,9 @@ function menuOpciones(titulo, opciones) {
 /** Plan que ya trae TV (ej. "INTERNET 50 + CATV"): no se le agrega otro CATV aparte. */
 const planIncluyeTV = (plan) => /INTERNET/i.test(plan) && /(CATV|CABLE|\bTV\b)/i.test(plan);
 const esCatv = (s) => /CATV|CABLE/i.test(nombreServicio(s.PLAN)) && !/INTERNET/i.test(s.PLAN);
+/** (1.35.0) IPTV: TV por aplicativo sobre el internet del cliente. Igual que el CATV, no lleva PPPoE propio. */
+const esIptv = (s) => /IPTV/i.test(String(s.PLAN || '')) && !/INTERNET/i.test(String(s.PLAN || ''));
+const sinPPPoE = (s) => esCatv(s) || esIptv(s);
 
 /** Meses de un pago en palabras cortas: "JUN 2026", "JUL 2026" (acepta fechas ISO, "06/2026" o "JUN-2026"). */
 function mesesPago(txt) {
@@ -463,7 +466,7 @@ async function vCliente(id) {
 }
 
 /** Línea de detalle de un servicio: precio · modo · PPPoE (+ pausa). */
-const lineaServicio = (s) => `${soles(s.TARIFA)}/mes · ${esc(s.MODO || 'sin modo')}${esCatv(s) ? '' : ' · PPPoE ' + esc(s.PPPOE || '-')}`;
+const lineaServicio = (s) => `${soles(s.TARIFA)}/mes · ${esc(s.MODO || 'sin modo')}${sinPPPoE(s) ? '' : ' · PPPoE ' + esc(s.PPPOE || '-')}`;
 const infoPausa = (s) => { const pa = pausaDe(s.ID_SERV); return pa ? `<small class="pausa-info">${ic('reloj')}Pausa ${esc(txtFecha(pa.F_INICIO))} → ${esc(txtFecha(pa.F_FIN))} · ${pa.ESTADO === 'Activa' ? 'en curso' : 'programada'}</small>` : ''; };
 
 /** Botones principales según el estado (el resto va en "Más"). */
@@ -511,7 +514,7 @@ function menuServicio(idServ) {
     if (!pa) op.push({ t: 'Pausa vacacional', icono: 'reloj', href: '#/pausa/' + s.ID_SERV });
     op.push({ t: 'Corte, suspensión o baja', icono: 'cortar', href: '#/corte/' + s.ID_SERV, clase: 'rojo' });
     op.push({ t: 'Orden de corte (técnico)', icono: 'documento', fn: () => ordenCorte(s.ID_SERV) });
-    if (!esCatv(s) && !s.PPPOE) op.push({ t: 'Asignar PPPoE', icono: 'router', href: '#/asignar/' + s.ID_SERV });
+    if (!sinPPPoE(s) && !s.PPPOE) op.push({ t: 'Asignar PPPoE', icono: 'router', href: '#/asignar/' + s.ID_SERV });
     if (!duo && /INTERNET/i.test(s.PLAN) && !planIncluyeTV(s.PLAN)) op.push({ t: 'Agregar TV cable (paquete DUO)', icono: 'agregar', href: '#/nuevoserv/' + id });
   }
   if (pa) op.push({ t: pa.ESTADO === 'Activa' ? 'Terminar pausa hoy' : 'Cancelar pausa', icono: 'reloj', fn: () => terminarPausa(s.ID_SERV) });
@@ -601,6 +604,23 @@ function vEstadoCuenta(id) {
 const opcionesModo = (actual) => [...new Set([...lst('MODO'), actual].filter(Boolean))]
   .map((m) => `<option ${m === actual ? 'selected' : ''}>${esc(m)}</option>`).join('');
 
+/** (1.35.0) Meses que se van a cobrar al agregar un servicio desde `fecha` (espejo de op_nuevoServicio). */
+function cuotasNuevoServicio(tarifa, fecha, diaVenc, primerManual) {
+  const hoy = hoyISO(), pad = (n) => String(n).padStart(2, '0');
+  const prorr = D.config.ProrratearAlta !== 'No' && Number(fecha.slice(8, 10)) > 1;
+  const sug = prorr ? prorrateoPlan(0, tarifa, fecha).conNueva : r2(tarifa);
+  const gracia = Number(D.config.DiasGraciaAlta) || 0, d0 = new Date(fecha + 'T12:00:00Z'); d0.setUTCDate(d0.getUTCDate() + gracia);
+  const anioFin = Math.max(Number(fecha.slice(0, 4)), Number(hoy.slice(0, 4))), out = [];
+  let [a, m] = fecha.slice(0, 7).split('-').map(Number);
+  for (let i = 0; a < anioFin || (a === anioFin && m <= 12); i++) {
+    const per = a + '-' + pad(m), monto = i ? r2(tarifa) : (primerManual !== null ? r2(primerManual) : sug);
+    const vence = i ? `${per}-${pad(diaVenc)}` : d0.toISOString().slice(0, 10);
+    out.push({ per, monto, vence, vencido: vence < hoy });
+    m++; if (m > 12) { m = 1; a++; }
+  }
+  return { cuotas: out, sug, prorr, dias: prorrateoPlan(0, tarifa, fecha) };
+}
+
 function vNuevoServicio(idCli) {
   const c = D.porId[idCli];
   if (!c) { vista().innerHTML = '<p class="error">Cliente no encontrado.</p>'; return; }
@@ -620,7 +640,10 @@ function vNuevoServicio(idCli) {
       <select id="ns_modo"><option value=""></option>${opcionesModo(modoBase)}</select></label>
     <div id="ns_pppWrap"><span class="etq">PPPoE del internet</span>${campoPPPoE('ns_ppp', '', { titulo: 'PPPoE del internet' })}</div>
     <label class="check" id="ns_igualWrap" hidden><input type="checkbox" id="ns_igual" checked> Poner este modo también en los otros servicios del cliente</label>
-    <label>Inicio del servicio<input id="ns_fecha" type="date" value="${hoyISO()}"></label>
+    <label class="tit-ic">Fecha de instalación ${ayuda('Fecha de instalación', 'El día en que el cliente empezó a tener el servicio.\nSi ya lo tenía hace meses (se olvidó registrarlo), ponga esa fecha: se crean los meses desde entonces y los que ya vencieron quedan como deuda.')}
+      <input id="ns_fecha" type="date" value="${hoyISO()}" max="${hoyISO()}" min="${sumarMesTxt(hoyISO().slice(0, 7), -36)}-01"></label>
+    <label>Primer mes (S/)<input id="ns_pm" type="number" min="0" step="0.10" inputmode="decimal"><small class="sub" id="ns_pmNota"></small></label>
+    <div id="ns_cuotas"></div>
     <div class="aviso" id="ns_previo" hidden></div>
     <p class="aviso" id="ns_nota" hidden></p>
     <button class="btn grande verde" id="ok">${ic('check')}Agregar servicio</button>
@@ -628,8 +651,8 @@ function vNuevoServicio(idCli) {
   const pintar = () => {
     const plan = $('#ns_plan').value, modo = $('#ns_modo').value;
     const otrosDistintos = vivos.filter((s) => s.MODO !== modo);
-    $('#ns_pppWrap').hidden = !plan || esCatv({ PLAN: plan });          // el PPPoE es del internet
-    $('#ns_igualWrap').hidden = !modo || !otrosDistintos.length;
+    $('#ns_pppWrap').hidden = !plan || sinPPPoE({ PLAN: plan });        // el PPPoE es del internet (ni CATV ni IPTV)
+    $('#ns_igualWrap').hidden = !modo || !otrosDistintos.length || esIptv({ PLAN: plan });   // el IPTV es un aplicativo: su modo no se copia al internet
     const notas = [];
     // (1.33.0) ya tuvo este servicio: lo correcto es reactivarlo (si no, quedan dos)
     const previo = plan && bajasCli.find((s) => nombreServicio(s.PLAN) === nombreServicio(plan) || (esCatv(s) && esCatv({ PLAN: plan })));
@@ -638,12 +661,28 @@ function vNuevoServicio(idCli) {
       <a class="btn verde" href="#/reactivar/${esc(previo.ID_SERV)}">${ic('check')}Reactivar ${esc(previo.ID_SERV)}</a>`;
     if (plan && esCatv({ PLAN: plan }) && inet) notas.push(`Quedará como paquete DUO con ${nombreServicio(inet.PLAN)} ${soles(inet.TARIFA)}: se cobran y cortan juntos. El PPPoE sigue en el internet.`);
     if (plan && tieneTV && (esCatv({ PLAN: plan }) || planIncluyeTV(plan))) notas.push('Ojo: el cliente ya tiene TV. Revise que no se duplique.');
-    if (plan) notas.push('El primer mes se cobra por los días que quedan.');
+    if (plan && esIptv({ PLAN: plan })) notas.push('IPTV funciona con el internet del cliente: no lleva PPPoE propio.');
+    // (1.35.0) qué meses se van a cobrar y cuánto queda ya vencido (caso: el cliente lo tiene hace meses)
+    const tarifa = r2(Number($('#ns_tarifa').value || 0)), fecha = $('#ns_fecha').value;
+    if (plan && tarifa > 0 && /^\d{4}-\d{2}-\d{2}$/.test(fecha)) {
+      const pmMano = $('#ns_pm').dataset.mano === '1' && $('#ns_pm').value !== '' ? Number($('#ns_pm').value) : null;
+      const q = cuotasNuevoServicio(tarifa, fecha, Number(c.DIA_VENC) || Number(D.config.DiaVenc) || 4, pmMano);
+      if (pmMano === null) $('#ns_pm').value = q.sug.toFixed(2);
+      $('#ns_pmNota').textContent = q.prorr ? `Cálculo: ${q.dias.restantes} de ${q.dias.diasMes} días = ${soles(q.sug)}${pmMano !== null ? ' (cambiado a mano)' : ''}` : 'Mes completo';
+      const venc = q.cuotas.filter((x) => x.vencido), total = venc.reduce((t, x) => t + x.monto, 0);
+      $('#ns_cuotas').innerHTML = `<div class="hero calculo"><span class="eyebrow">Se van a cobrar</span>
+        <table class="periodos"><tbody>${q.cuotas.map((x) => `<tr><td>${esc(txtPeriodo(x.per + '-01'))}</td><td>${soles(x.monto)}</td>
+          <td>${x.vencido ? '<span class="chip e-moroso">Vencido</span>' : `<small>vence ${esc(txtFecha(x.vence))}</small>`}</td></tr>`).join('')}</tbody></table>
+        ${venc.length ? `<p class="ns-total">Queda debiendo ya: <b>${soles(total)}</b> (${venc.length} mes${venc.length === 1 ? '' : 'es'} vencido${venc.length === 1 ? '' : 's'})</p>` : ''}</div>`;
+    } else $('#ns_cuotas').innerHTML = '';
     $('#ns_nota').hidden = !notas.length;
     $('#ns_nota').innerHTML = `${ic('info')}<span>${notas.map(esc).join('<br>')}</span>`;
   };
-  $('#ns_plan').onchange = (e) => { const o = e.target.selectedOptions[0]; $('#ns_tarifa').value = o && o.dataset.t ? o.dataset.t : ''; pintar(); };
+  $('#ns_plan').onchange = (e) => { const o = e.target.selectedOptions[0]; $('#ns_tarifa').value = o && o.dataset.t ? o.dataset.t : ''; delete $('#ns_pm').dataset.mano; pintar(); };
   $('#ns_modo').onchange = pintar;
+  $('#ns_tarifa').oninput = () => { delete $('#ns_pm').dataset.mano; pintar(); };
+  $('#ns_fecha').onchange = () => { delete $('#ns_pm').dataset.mano; pintar(); };
+  $('#ns_pm').oninput = () => { $('#ns_pm').dataset.mano = '1'; pintar(); };
   pintar();
   $('#ok').onclick = async () => {
     const plan = $('#ns_plan').value, tarifa = r2(Number($('#ns_tarifa').value || 0)), modo = $('#ns_modo').value, fecha = $('#ns_fecha').value;
@@ -654,11 +693,15 @@ function vNuevoServicio(idCli) {
     if (!$('#ns_previo').hidden && !(await confirmar('El cliente ya tuvo este servicio (dado de baja). Si agrega uno nuevo, en la ficha quedarán dos.\n\nLo recomendable es "Reactivar".',
       { titulo: '¿Agregar uno nuevo de todos modos?', si: 'Agregar nuevo', peligro: true }))) return;
     const igualar = !$('#ns_igualWrap').hidden && $('#ns_igual').checked ? vivos.filter((s) => s.MODO !== modo) : [];
+    const pmMano = $('#ns_pm').dataset.mano === '1' && $('#ns_pm').value !== '' ? r2(Number($('#ns_pm').value)) : undefined;
+    if (pmMano !== undefined && !(pmMano >= 0)) return aviso('Monto del primer mes inválido.', 'error');
+    const totVenc = $('#ns_cuotas .ns-total b') ? $('#ns_cuotas .ns-total b').textContent : '';
     if (!(await confirmar(`${c.NOMBRES}\n${plan} · ${soles(tarifa)}/mes · ${modo}\nDesde ${txtFecha(fecha)}` +
+      (pmMano !== undefined ? `\nPrimer mes: ${soles(pmMano)}` : '') + (totVenc ? `\nQueda debiendo ya: ${totVenc}` : '') +
       (!$('#ns_pppWrap').hidden && $('#ns_ppp').value ? `\nPPPoE ${$('#ns_ppp').value}` : '') +
       (igualar.length ? `\nModo "${modo}" también en: ${igualar.map((s) => nombreServicio(s.PLAN)).join(', ')}` : ''), { titulo: '¿Agregar el servicio?', si: 'Agregar' }))) return;
     const ppp = $('#ns_pppWrap').hidden ? '' : $('#ns_ppp').value;
-    await encolar({ tipo: 'NUEVO_SERVICIO', idCliente: idCli, plan, tarifa, modo, fecha, codigoPPPoE: ppp });
+    await encolar({ tipo: 'NUEVO_SERVICIO', idCliente: idCli, plan, tarifa, modo, fecha, codigoPPPoE: ppp, datos: pmMano !== undefined ? { montoPrimerMes: pmMano } : {} });
     for (const s of igualar) await encolar({ tipo: 'EDITAR_SERVICIO', idServ: s.ID_SERV, idCliente: idCli, modo, datos: {} });
     aviso(navigator.onLine ? 'Enviado. El servicio aparecerá en segundos.' : 'Guardado: se enviará al volver la señal.');
     location.hash = '#/cliente/' + idCli;
@@ -1672,7 +1715,7 @@ function vCorte(idServ) {
   };
   // el PPPoE es del INTERNET: se libera solo si se corta / da de baja el internet (la suspensión lo reserva)
   const pintarPpp = () => {
-    const acc = accSel(), conPpp = elegidos().filter((x) => x.PPPOE && !esCatv(x)), conservado = (paquete || [s]).find((x) => x.PPPOE && !esCatv(x));
+    const acc = accSel(), conPpp = elegidos().filter((x) => x.PPPOE && !sinPPPoE(x)), conservado = (paquete || [s]).find((x) => x.PPPOE && !sinPPPoE(x));
     const n = $('#notaPpp');
     n.hidden = !conservado;
     if (!conservado) return;
@@ -1743,7 +1786,7 @@ function vReactivar(idServ) {
     <label>Tarifa mensual (S/)<input id="tarifa" type="number" step="0.10" inputmode="decimal" value="${Number(s.TARIFA) || ''}"></label>
     <label>Fecha de reactivación<input id="fecha" type="date" value="${hoyISO()}" max="${hoyISO()}"></label>
     <label>Modo / equipo<select id="modoR"><option value="">— sin modo —</option>${opcionesModo(s.MODO)}</select></label>
-    ${esCatv(s) ? `<input type="hidden" id="ppp" value=""><p class="globo">${ic('tv')}<span>Este es el servicio de <b>CATV</b> (cable): no lleva PPPoE. El PPPoE es solo del internet.</span></p>`
+    ${sinPPPoE(s) ? `<input type="hidden" id="ppp" value=""><p class="globo">${ic('tv')}<span>Este es el servicio de <b>${esIptv(s) ? 'IPTV' : 'CATV'}</b>: no lleva PPPoE. El PPPoE es solo del internet.</span></p>`
       : `<div><span class="etq">PPPoE del internet</span>${campoPPPoE('ppp', s.PPPOE || (disp.includes(s.PPPOE_ANT) ? s.PPPOE_ANT : ''), { permitir: propio, titulo: 'PPPoE del internet', paraQuien: s.CLIENTE })}</div>`}
     <div id="pror"></div>
     <label class="check"><input type="checkbox" id="manual"> Modificar el monto del primer mes manualmente</label>
@@ -1798,7 +1841,7 @@ function vReactivar(idServ) {
 /** Desde el inventario: elegir a qué cliente (servicio activo sin PPPoE) se asigna un código Disponible. */
 function asignarDesdePPPoE(cod, alTerminar) {
   const p = D.pppoe.find((x) => String(x.CODIGO) === String(cod)) || {};
-  const libres = D.servicios.filter((s) => s.ESTADO === 'Activo' && !s.PPPOE && !esCatv(s));   // el CATV nunca lleva PPPoE
+  const libres = D.servicios.filter((s) => s.ESTADO === 'Activo' && !s.PPPOE && !sinPPPoE(s));   // el CATV nunca lleva PPPoE
   const m = modal(`<h3 id="dlgT">Asignar ${esc(cod)}</h3><p class="sub">Titular: ${esc(p.TITULAR || '-')}. Solo se muestran servicios de INTERNET activos sin PPPoE (${libres.length}). En un paquete DUO va al INTERNET; el CATV no usa PPPoE.</p>
     <input id="asQ" class="buscador" type="search" placeholder="Nombre, DNI, código o zona" autocomplete="off" aria-label="Buscar cliente">
     <ul class="lista" id="asRes"></ul><button class="btn secundario" id="asNo">Cancelar</button>`);
@@ -1961,8 +2004,43 @@ async function vPerfil() {
       { href: '#/cuenta', icono: 'usuario', t: 'Mi cuenta', sub: 'Tema, sincronizar, salir', color: 'gris' },
       { href: '#/guia', icono: 'info', t: 'Cómo funciona', sub: 'Colores, íconos y señal', color: 'azul' },
       { href: '#/mapa', icono: 'mapa', t: 'Mapa general', sub: 'Clientes y órdenes', color: 'cian' },
+      PERFIL.rol === 'ADMIN' ? { href: '#/sistema', icono: 'check', t: 'Estado del sistema', sub: 'Tareas automáticas y respaldos', color: 'verde' } : null,
     ], 'dos')}</section>`;
 }
+
+// ---- ESTADO DEL SISTEMA (1.35.0): ¿corren solas las tareas automáticas? ----------------------
+const haceTxt = (iso) => {
+  const t = Date.parse(iso); if (!t) return 'nunca registrada';
+  const m = Math.round((Date.now() - t) / 60000);
+  return m < 2 ? 'hace un momento' : m < 60 ? `hace ${m} min` : m < 48 * 60 ? `hace ${Math.round(m / 60)} h` : `hace ${Math.round(m / 1440)} días`;
+};
+async function vSistema() {
+  vista().innerHTML = `<section class="form"><a class="volver" href="#/perfil">${ic('atras')}Perfil</a>
+    <h2 class="tit-ic">Estado del sistema ${ayuda('Estado del sistema', 'Muestra si las tareas automáticas del servidor están instaladas y cuándo corrieron por última vez:\n- Recálculo diario: actualiza días de atraso y alertas de corte.\n- Respaldo diario: copia el libro a Drive (se guardan los últimos).\n- Cola automática: procesa lo que quedó pendiente.\n- Aviso de renovación: en diciembre recuerda renovar el año.')}</h2>
+    <div id="sisRes"><p class="aviso">${ic('sync', 'girando')}<span>Consultando al servidor…</span></p></div></section>`;
+  if (!navigator.onLine) { $('#sisRes').innerHTML = '<p class="aviso">Necesita señal para consultar el servidor.</p>'; return; }
+  try {
+    const e = await llamar('estadoSistema', {});
+    const limite = { tareaDiaria: 26 * 60, respaldoDiario: 26 * 60, procesarColaPendiente: 20 };   // minutos
+    const filas = e.disparadores.map((d) => {
+      const min = d.ultima ? (Date.now() - Date.parse(d.ultima)) / 60000 : Infinity;
+      const bien = d.instalado !== false && !d.error && (d.funcion in limite ? min <= limite[d.funcion] : d.instalado === true);
+      const estado = d.instalado === false ? ['Falta instalar', 'e-moroso'] : d.instalado === null && !(d.funcion in limite) ? ['Sin dato', 'e-pend'] : d.error ? ['Con error', 'e-moroso'] : bien ? ['Funciona', 'e-activo'] : ['Sin noticias', 'e-porvencer'];
+      return { d, bien, estado };
+    });
+    const todoBien = filas.every((x) => x.bien);
+    $('#sisRes').innerHTML = `<p class="aviso ${todoBien ? '' : 'error'}">${ic(todoBien ? 'check' : 'alerta')}<span>${todoBien ? 'Todo funciona: las tareas automáticas corren solas.'
+        : 'Algo no está corriendo. El dueño debe abrir el editor de Apps Script y ejecutar <b>instalarTriggers</b> una vez (y revisar el error si aparece).'}</span></p>
+      <ul class="lista sis-lista">${filas.map(({ d, estado }) => `<li><div><b>${esc(d.nombre)}</b>
+        <small>${d.funcion === 'avisoRenovacion' ? 'Solo corre el día 1 de cada mes' : 'Última vez: ' + esc(haceTxt(d.ultima))}${d.instalado === null ? ' · no se pudo revisar si está instalada' : ''}</small>
+        ${d.error ? `<small class="sis-error">${esc(d.error)}</small>` : ''}</div>
+        <div class="der"><span class="chip ${estado[1]}">${estado[0]}</span></div></li>`).join('')}</ul>
+      <p class="sub">${e.respaldos >= 0 ? `Respaldos en Drive: ${e.respaldos} (se conservan los últimos ${e.conservar}).` : 'No se pudo revisar la carpeta de respaldos.'}</p>`;
+  } catch (err) {
+    $('#sisRes').innerHTML = `<p class="aviso error">${esc(err.message)}</p>`;
+  }
+}
+
 
 // ---- RECORDATORIO MASIVO POR WHATSAPP (envío guiado, uno por uno) + REPORTE --------------------
 // No se automatiza WhatsApp: la app abre el chat con el mensaje escrito y el técnico toca "Enviar".
@@ -4391,11 +4469,11 @@ function vAsignarPPPoE(idServ) {
   if (!s) { vista().innerHTML = '<p class="error">Servicio no encontrado.</p>'; return; }
   const disp = pppoeDisponibles();
   vista().innerHTML = `<section class="form"><h2>Asignar PPPoE</h2><p class="sub">${esc(s.CLIENTE)} · ${esc(s.ID_SERV)} · ${esc(s.PLAN)}</p>
-    ${esCatv(s) ? `<p class="aviso error">${ic('tv')}<span>Este es el servicio de CATV (cable): no lleva PPPoE. Asígnelo al servicio de INTERNET del cliente.</span></p>`
+    ${sinPPPoE(s) ? `<p class="aviso error">${ic('tv')}<span>Este es el servicio de ${esIptv(s) ? 'IPTV' : 'CATV (cable)'}: no lleva PPPoE. Asígnelo al servicio de INTERNET del cliente.</span></p>`
       : disp.length ? `${campoPPPoE('ppp', '', { titulo: 'PPPoE del internet', paraQuien: s.CLIENTE })}
     <button class="btn grande verde" id="ok">ASIGNAR</button>` : '<p class="aviso">No hay códigos disponibles. Agregue uno en PPPoE.</p>'}
     <a class="btn secundario" href="#/cliente/${esc(s.ID_CLIENTE)}">Cancelar</a></section>`;
-  if (disp.length && !esCatv(s)) $('#ok').onclick = async () => {
+  if (disp.length && !sinPPPoE(s)) $('#ok').onclick = async () => {
     if (!$('#ppp').value) return aviso('Elija un código PPPoE.', 'error');
     await encolar({ tipo: 'ASIGNAR_PPPOE', idServ: s.ID_SERV, idCliente: s.ID_CLIENTE, codigoPPPoE: $('#ppp').value, fecha: hoyISO() });
     aviso(navigator.onLine ? 'Enviado.' : 'Guardado: se enviará al volver la señal.');

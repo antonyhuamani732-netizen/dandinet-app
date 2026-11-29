@@ -327,6 +327,11 @@ input.buscador:not([type=checkbox]):not([type=radio]) {
 .fila .mini { margin-top: var(--e-1); min-height: 48px; }
 .foto { display: flex; flex-direction: column; }
 .foto input { padding: var(--e-3); background: var(--c-superficie-2); }
+.ns-total { margin: var(--e-3) 0 0; padding-top: var(--e-3); border-top: 1px solid var(--c-linea); }
+.ns-total b { font-size: 1.15rem; }
+.sis-error { color: var(--c-peligro); overflow-wrap: anywhere; }
+.sis-lista li { display: flex; justify-content: space-between; align-items: flex-start; gap: var(--e-3); padding: var(--e-3) var(--e-4); }
+.sis-lista li > div:first-child { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .voucher { display: flex; flex-direction: column; gap: var(--e-2); margin: var(--e-2) 0; }
 .voucher-botones { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--e-2); }
 .voucher-botones .btn { position: relative; min-height: 56px; margin: 0; width: auto; flex-direction: column; gap: 2px; padding: var(--e-2); font-size: .85rem; line-height: 1.15; text-align: center; }
