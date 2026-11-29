@@ -255,6 +255,17 @@ div.aviso { display: block; }
 .cargo .chip { grid-area: e; justify-self: start; }
 .cargo b { grid-area: m; font-weight: var(--w-semi); }
 .cargo.futuro { background: var(--c-superficie-2); }
+.mes-fila { display: flex; align-items: stretch; border-bottom: 1px solid var(--c-linea); }
+.mes-fila .cargo { flex: 1; min-width: 0; border-bottom: 0; }
+.det-mes { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; min-width: 64px; min-height: var(--toque-min);
+  padding: 0 var(--e-2); border: 0; border-left: 1px solid var(--c-linea); background: transparent; color: var(--c-enlace); font: inherit; font-size: var(--t-xs); font-weight: var(--w-semi); cursor: pointer; }
+.det-mes:hover { background: var(--c-superficie-2); }
+.det-mes .ic { width: 18px; height: 18px; transition: transform .15s; }
+.det-mes.abierto .ic { transform: rotate(180deg); }
+@media (max-width: 599px) {   /* celular: "Detalle" va debajo del mes, a lo ancho (no aprieta el monto) */
+  .mes-fila { flex-direction: column; }
+  .det-mes { flex-direction: row; gap: var(--e-1); min-height: var(--toque-min); border-left: 0; border-top: 1px dashed var(--c-linea); font-size: var(--t-sm); }
+}
 /* Mes con varios servicios (INTERNET + CATV): una fila del mes; "Cobrar solo uno" muestra cada servicio */
 .mes-grupo { border-bottom: 1px solid var(--c-linea); }
 .mes-grupo:last-child { border-bottom: 0; }
@@ -444,6 +455,35 @@ textarea { resize: vertical; line-height: 1.45; }
 .modal .mensaje { white-space: pre-line; color: var(--c-tinta-2); margin: var(--e-2) 0 0; }
 .modal .acciones { display: grid; grid-template-columns: 1fr 1fr; gap: var(--e-3); margin-top: var(--e-5); }
 .modal .acciones .btn { margin: 0; }
+.acciones.col { display: flex; flex-direction: column; gap: var(--e-3); margin: var(--e-4) 0; }
+.acciones.col .btn { margin: 0; width: 100%; }
+.globo.ok { background: var(--c-ok-fondo); color: var(--c-tinta); }
+.globo.ok .ic { color: var(--c-ok); }
+/* (1.37.0) Inicio: urgente y accesos a la izquierda; cobros de hoy y resumen a la derecha (en el celular, uno debajo del otro) */
+.inicio-grid { display: grid; gap: var(--e-2) var(--e-6); }
+.inicio-lateral .btn { width: 100%; }
+.hero-cobros { display: grid; gap: 2px; margin: var(--e-2) 0 var(--e-3); padding: var(--e-4) var(--e-5); border-radius: var(--r-xl); text-decoration: none;
+  background: var(--c-ok-fondo); color: var(--c-tinta); border: 1px solid var(--c-linea); }
+.hero-cobros b { font-size: var(--t-2xl); font-weight: var(--w-negrita); color: var(--c-ok); font-variant-numeric: tabular-nums; }
+.hero-cobros small { color: var(--c-tenue); font-size: var(--t-sm); }
+.hero-cobros:hover { border-color: var(--c-ok); }
+@media (min-width: 1024px) {
+  .inicio-grid { grid-template-columns: minmax(0, 1.7fr) minmax(300px, 1fr); align-items: start; }
+  .inicio-lateral { position: sticky; top: calc(var(--alto-cabecera) + var(--e-4)); }
+  .vista .inicio-lateral .tarjetas-accion { grid-template-columns: 1fr; }
+}
+.ficha-cab { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--e-3); flex-wrap: wrap; }
+.ficha-cab h2 { flex: 1 1 200px; margin: 0; }
+.btn-editar { display: inline-flex; align-items: center; gap: var(--e-2); min-height: var(--toque-min); padding: 0 var(--e-4); border-radius: var(--r-pildora);
+  background: var(--c-primario-suave); color: var(--c-enlace); font-weight: var(--w-semi); font-size: var(--t-sm); text-decoration: none; border: 1px solid var(--c-linea); }
+.btn-editar .ic { width: 18px; height: 18px; }
+.btn-editar:hover { border-color: var(--c-primario); }
+.chips-zona { display: flex; flex-wrap: wrap; gap: var(--e-2); margin: var(--e-2) 0 var(--e-3); }
+.chips-zona:empty { display: none; }
+.chip-zona { min-height: var(--toque-min); padding: 0 var(--e-3); border: 1px solid var(--c-linea); border-radius: var(--r-pildora); background: var(--c-superficie); color: var(--c-tinta); font: inherit; font-size: var(--t-sm); cursor: pointer; }
+.chip-zona b { font-weight: var(--w-semi); }
+span.chip-zona { display: inline-flex; align-items: center; cursor: default; }
+.lista small.tenue { color: var(--c-tenue); }
 @keyframes aparecer { from { opacity: 0; } to { opacity: 1; } }
 .mapa { flex: 1; min-height: 300px; border-radius: var(--r-lg); margin: var(--e-2) 0; }
 
@@ -472,6 +512,7 @@ textarea { resize: vertical; line-height: 1.45; }
 
 /* ---- Computadora (1.31.0): menú lateral fijo y contenido más ancho; en el celular nada cambia ----------- */
 nav.inferior .solo-pc { display: none; }
+.btn-lateral { display: none; }
 @media (min-width: 1024px) {
   nav.inferior { top: 0; bottom: 0; left: 0; right: auto; transform: none; width: var(--ancho-lateral); display: flex; flex-direction: column; gap: 2px;
     padding: calc(var(--alto-cabecera) + var(--e-4)) var(--e-3) var(--e-4); border: 0; border-right: 1px solid var(--c-linea); border-radius: 0; box-shadow: none; overflow-y: auto; }
@@ -490,11 +531,25 @@ nav.inferior .solo-pc { display: none; }
   .vista { max-width: var(--ancho-max-pc); margin: 0 auto 0 calc(var(--ancho-lateral) + max(0px, (100% - var(--ancho-lateral) - var(--ancho-max-pc)) / 2));
     padding: var(--e-8) var(--e-8) var(--e-10); }
   .toast { left: calc(var(--ancho-lateral) + var(--e-4)); bottom: var(--e-4); }
+  /* (1.37.0) menú lateral plegable: solo íconos; se recuerda en este equipo */
+  .btn-lateral { display: inline-flex; align-items: center; justify-content: center; width: var(--toque-min); height: var(--toque-min); margin-right: var(--e-1);
+    border: 0; border-radius: var(--r-md); background: transparent; color: var(--c-tinta); cursor: pointer; }
+  .btn-lateral:hover { background: var(--c-superficie-2); }
+  .btn-lateral .ic { width: 22px; height: 22px; }
+  .cabecera-in { justify-content: flex-start; }
+  .cabecera-in .usuario { margin-left: auto; }
+  html.lateral-plegado { --ancho-lateral: 72px; }
+  html.lateral-plegado nav.inferior { padding-left: var(--e-2); padding-right: var(--e-2); }
+  html.lateral-plegado nav.inferior .et { display: none; }
+  html.lateral-plegado nav.inferior a, html.lateral-plegado nav.inferior a.solo-pc { justify-content: center; padding: 0; position: relative; }
+  html.lateral-plegado nav.inferior .sep { margin: var(--e-3) var(--e-2); height: 1px; background: var(--c-linea); }
+  html.lateral-plegado nav.inferior .insignia { position: absolute; top: 4px; right: 4px; margin: 0; }
   /* formularios y documentos: un ancho cómodo de leer, aunque la pantalla sea grande */
   .vista > section.form, .vista > .form, .vista > .doc, .vista > .barra-doc { max-width: 760px; }
   /* rejillas más anchas */
   .tarjetas { grid-template-columns: repeat(4, 1fr); }
-  .tarjetas-accion.dos { grid-template-columns: repeat(4, 1fr); }
+  /* (1.37.0) las tarjetas se acomodan al ancho: no se aprietan en pantallas de 1024–1280 px */
+  .vista .tarjetas-accion, .vista .tarjetas-accion.dos { grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); }
   .lista-datos { grid-template-columns: repeat(3, 1fr); }
   .filtros { grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); }
   .cb-tablas { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 0 var(--e-5); align-items: start; }
@@ -868,7 +923,36 @@ i.punto.e-pend { background: var(--c-neutro); }
 .av-progreso .error { color: var(--c-peligro); }
 .cb-tablas h3 { margin-top: var(--e-3); }
 .av-avance { display: flex; flex-wrap: wrap; justify-content: space-between; gap: var(--e-1) var(--e-3); padding: var(--e-2) var(--e-3); border-radius: var(--r-md); background: var(--c-superficie-2); font-size: var(--t-sm); }
-.av-tarjeta { margin-top: var(--e-3); }
+.av-tarjeta { margin-top: 0; }
+/* (1.37.0) masivo ordenado: cifras arriba, cliente en curso y, al lado (o debajo en el celular), los siguientes y los filtros */
+.av-cifras { display: grid; grid-template-columns: repeat(2, 1fr); gap: var(--e-2); margin: var(--e-3) 0; }
+.av-cifras > div { padding: var(--e-3); border-radius: var(--r-lg); background: var(--c-superficie); border: 1px solid var(--c-linea); min-width: 0; }
+.av-cifras span { display: block; font-size: var(--t-xs); color: var(--c-tenue); font-weight: var(--w-medio); }
+.av-cifras b { display: block; font-size: var(--t-xl); font-weight: var(--w-negrita); font-variant-numeric: tabular-nums; }
+.av-cifras b small { font-size: var(--t-sm); font-weight: var(--w-normal); color: var(--c-tenue); }
+.av-cifras > div > small { display: block; font-size: var(--t-xs); color: var(--c-tinta-2); }
+.av-cifras .peligro b { color: var(--c-peligro); }
+.av-cifras .barra { margin-top: var(--e-1); }
+.av-grid { display: grid; gap: var(--e-4); }
+.av-siguientes h3 { margin: 0 0 var(--e-2); display: flex; align-items: center; gap: var(--e-2); }
+.av-sig { display: grid; grid-template-columns: 12px 1fr auto; align-items: center; gap: var(--e-3); width: 100%; min-height: var(--toque-min);
+  padding: var(--e-2) var(--e-1); border: 0; background: transparent; color: var(--c-tinta); font: inherit; text-align: left; cursor: pointer; border-radius: var(--r-md); }
+.av-sig:hover:not(:disabled) { background: var(--c-superficie-2); }
+.av-sig .mk { width: 10px; height: 10px; border-radius: 50%; }
+.av-sig span { display: flex; flex-direction: column; min-width: 0; }
+.av-sig b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.av-sig small { font-size: var(--t-xs); color: var(--c-tenue); }
+@media (min-width: 760px) { .av-cifras { grid-template-columns: repeat(4, 1fr); } }
+@media (max-width: 759px) {   /* celular: cifras compactas para que el cliente se vea sin bajar */
+  .av-cifras { gap: var(--e-1); }
+  .av-cifras > div { padding: var(--e-2) var(--e-3); }
+  .av-cifras b { font-size: var(--t-lg); }
+  .av-cifras > div > small { display: none; }
+}
+@media (min-width: 1024px) {
+  .av-grid { grid-template-columns: minmax(0, 1.6fr) minmax(280px, 1fr); align-items: start; }
+  .av-lateral { position: sticky; top: calc(var(--alto-cabecera) + var(--e-4)); }
+}
 .av-cab { display: flex; gap: var(--e-3); align-items: flex-start; }
 .av-cab .mk { width: 40px; height: 40px; }
 .av-cab .mk .ic { width: 20px; height: 20px; }

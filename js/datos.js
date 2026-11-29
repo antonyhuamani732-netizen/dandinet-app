@@ -168,6 +168,14 @@ export function recalcularResumenLocal(id) {
   if (r.ESTADO === 'Activo' || r.ESTADO === 'Moroso') r.ESTADO = r.DEUDA_VENCIDA > 0 ? 'Moroso' : 'Activo';
 }
 
+/** (1.37.0) Reemplaza solo los avisos del masivo con los recién bajados del servidor (acción avisosCampana). */
+export function ponerAvisos(p) {
+  D.avisos = aObjetos(p);
+  D.avisos.forEach((a) => { a.CAMPANA = campanaTxt(a.CAMPANA); });
+}
+/** Momento de una marca: el servidor la manda en UTC ("…Z") y el celular con -05:00; comparar el texto las desordenaba. */
+export const momento = (v) => { const t = Date.parse(String(v || '')); return isNaN(t) ? 0 : t; };
+
 export function aplicarPendientes(ops) {
   const pp = (cod) => D.pppoe.find((x) => String(x.CODIGO) === String(cod));
   const serv = (id) => D.servicios.find((x) => x.ID_SERV === id);

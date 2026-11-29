@@ -40,6 +40,7 @@
     <a class="saltar" href="#vista">Saltar al contenido</a>
     <header class="cabecera">
       <div class="cabecera-in">
+        <button type="button" id="btnLateral" class="btn-lateral" aria-label="Plegar el menú lateral" aria-expanded="true" title="Plegar o desplegar el menú"><i class="ic" data-ic="lista"></i></button>
         <a href="#/inicio" class="marca"><img src="icons/icono-192.png" alt="" width="32" height="32"> <span aria-label="D@NDINET">D<span class="arroba">@</span>NDINET</span></a>
         <a href="#/perfil" id="usuario" class="usuario" aria-label="Perfil y ajustes"></a>
       </div>
@@ -48,22 +49,22 @@
     <div id="actualizar" class="actualizar" hidden>Hay una versión nueva de la app. <button class="mini verde" id="btnActualizar">Actualizar</button></div>
     <main id="vista" class="vista" tabindex="-1"></main>
     <nav class="inferior" aria-label="Navegación principal">
-      <a href="#/inicio" data-r="inicio"><i class="ic" data-ic="inicio"></i>Inicio</a>
-      <a href="#/buscar" data-r="buscar"><i class="ic" data-ic="buscar"></i>Buscar</a>
-      <a href="#/cola" data-r="cola"><i class="ic" data-ic="cola"></i>Cola<span id="insigniaCola" class="insignia" hidden></span></a>
-      <a href="#/hoy" data-r="hoy"><i class="ic" data-ic="recibo"></i>Hoy</a>
-      <a href="#/mas" data-r="mas"><i class="ic" data-ic="mas"></i>Más</a>
+      <a href="#/inicio" data-r="inicio" title="Inicio"><i class="ic" data-ic="inicio"></i><span class="et">Inicio</span></a>
+      <a href="#/buscar" data-r="buscar" title="Buscar"><i class="ic" data-ic="buscar"></i><span class="et">Buscar</span></a>
+      <a href="#/cola" data-r="cola" title="Cola"><i class="ic" data-ic="cola"></i><span class="et">Cola</span><span id="insigniaCola" class="insignia" hidden></span></a>
+      <a href="#/hoy" data-r="hoy" title="Hoy"><i class="ic" data-ic="recibo"></i><span class="et">Hoy</span></a>
+      <a href="#/mas" data-r="mas" title="Más"><i class="ic" data-ic="mas"></i><span class="et">Más</span></a>
       <!-- solo en computadora (menú lateral): accesos directos que en el celular están en "Más" -->
-      <span class="solo-pc sep" aria-hidden="true">Trabajo</span>
-      <a class="solo-pc" href="#/ordenes" data-r="ordenes"><i class="ic" data-ic="lista"></i>Órdenes</a>
-      <a class="solo-pc" href="#/cortar" data-r="cortar"><i class="ic" data-ic="cortar"></i>A cortar</a>
-      <a class="solo-pc" href="#/avisos" data-r="avisos"><i class="ic" data-ic="chat"></i>Recordatorio masivo</a>
-      <a class="solo-pc" href="#/mapa" data-r="mapa"><i class="ic" data-ic="mapa"></i>Mapa</a>
-      <a class="solo-pc" href="#/pppoe" data-r="pppoe"><i class="ic" data-ic="router"></i>PPPoE</a>
-      <span class="solo-pc sep" aria-hidden="true">Reportes</span>
-      <a class="solo-pc" href="#/dashboard" data-r="dashboard"><i class="ic" data-ic="grafico"></i>Panel</a>
-      <a class="solo-pc" href="#/movimientos" data-r="movimientos"><i class="ic" data-ic="reloj"></i>Movimientos</a>
-      <a class="solo-pc" href="#/nuevo" data-r="nuevo"><i class="ic" data-ic="nuevoCliente"></i>Nuevo cliente</a>
+      <span class="solo-pc sep" aria-hidden="true"><span class="et">Trabajo</span></span>
+      <a class="solo-pc" href="#/ordenes" data-r="ordenes" title="Órdenes"><i class="ic" data-ic="lista"></i><span class="et">Órdenes</span></a>
+      <a class="solo-pc" href="#/cortar" data-r="cortar" title="A cortar"><i class="ic" data-ic="cortar"></i><span class="et">A cortar</span></a>
+      <a class="solo-pc" href="#/avisos" data-r="avisos" title="Recordatorio masivo"><i class="ic" data-ic="chat"></i><span class="et">Recordatorio masivo</span></a>
+      <a class="solo-pc" href="#/mapa" data-r="mapa" title="Mapa"><i class="ic" data-ic="mapa"></i><span class="et">Mapa</span></a>
+      <a class="solo-pc" href="#/pppoe" data-r="pppoe" title="PPPoE"><i class="ic" data-ic="router"></i><span class="et">PPPoE</span></a>
+      <span class="solo-pc sep" aria-hidden="true"><span class="et">Reportes</span></span>
+      <a class="solo-pc" href="#/dashboard" data-r="dashboard" title="Panel"><i class="ic" data-ic="grafico"></i><span class="et">Panel</span></a>
+      <a class="solo-pc" href="#/movimientos" data-r="movimientos" title="Movimientos"><i class="ic" data-ic="reloj"></i><span class="et">Movimientos</span></a>
+      <a class="solo-pc" href="#/nuevo" data-r="nuevo" title="Nuevo cliente"><i class="ic" data-ic="nuevoCliente"></i><span class="et">Nuevo cliente</span></a>
     </nav>
   </div>
   <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>

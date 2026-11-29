@@ -9,11 +9,16 @@ import {
   cargosDe, repartir, pppoeDisponibles, plantilla, MSG_DEFECTO, enlaceWhatsApp, claseEstado, txtMora, prorrateoPlan,
   nombreServicio, nombreCargo, nombreCorto, ordenCargos, agruparLineas, serviciosDuo, detalleInstalacion,
   detalleCobro, campanaActual, textoPlantilla, mesAnterior, esProvisional, traducirProvisional, repartoMeses,
+  ponerAvisos, aplicarPendientes, momento,
 } from './datos.js';
 import { ic, observarIconos } from './iconos.js';
 
 const $ = (s, el = document) => el.querySelector(s);
 const vista = () => $('#vista');
+/** "1 mes", "3 meses", "1 cuota vencida", "2 cuotas vencidas" (en vez de "mes(es)"). */
+const PLURALES = { mes: 'meses', recibo: 'recibos', cliente: 'clientes', servicio: 'servicios', cuota: 'cuotas', 'cuota vencida': 'cuotas vencidas', orden: 'órdenes', día: 'días', ítem: 'ítems',
+  vencida: 'vencidas', operación: 'operaciones', 'servicio activo': 'servicios activos', 'recibo anulado': 'recibos anulados' };
+const plural = (n, s) => `${n} ${Number(n) === 1 ? s : (PLURALES[s] || s + 's')}`;
 let PERFIL = null;
 let sincronizando = false;
 let RUTA = 'inicio';
@@ -24,8 +29,28 @@ const AYUDA_SYNC = 'En línea: hay señal; lo que usted hace se envía solo en s
 // ============================================================================
 // ARRANQUE
 // ============================================================================
+/** (1.37.0) Menú lateral de la computadora: se pliega a solo íconos y se recuerda en este equipo. */
+function prepararLateral() {
+  const b = $('#btnLateral');
+  if (!b) return;
+  const poner = (plegado) => {
+    document.documentElement.classList.toggle('lateral-plegado', plegado);
+    b.setAttribute('aria-expanded', String(!plegado));
+    b.setAttribute('aria-label', plegado ? 'Desplegar el menú lateral' : 'Plegar el menú lateral');
+  };
+  let plegado = false;
+  try { plegado = localStorage.getItem('lateralPlegado') === '1'; } catch (e) { /* sin almacenamiento: desplegado */ }
+  poner(plegado);
+  b.onclick = () => {
+    plegado = !document.documentElement.classList.contains('lateral-plegado');
+    poner(plegado);
+    try { localStorage.setItem('lateralPlegado', plegado ? '1' : '0'); } catch (e) { /* se olvida al recargar */ }
+  };
+}
+
 async function arrancar() {
   observarIconos();
+  prepararLateral();
   registrarServiceWorker();
   PERFIL = await kvGet('perfil');
   const hayDatos = await cargarDatosLocales();
@@ -187,9 +212,25 @@ function enrutar(op = {}) {
   document.querySelectorAll('nav.inferior a').forEach((a) => a.classList.toggle('activo', a.dataset.r === ruta));
   const v = { inicio: vInicio, buscar: vBuscar, cliente: vCliente, cobrar: vCobrar, recibo: vRecibo, cola: vCola,
     hoy: vHoy, cortar: vACortar, corte: vCorte, reactivar: vReactivar, cuenta: vCuenta, pago: vPago, ajustar: vAjustar, deudaant: vDeudaAnterior, ecuenta: vEstadoCuenta, convenio: vConvenio, convenios: vConvenios, ordenserv: vOrdenServicio, nuevaorden: vNuevaOrden, nuevoserv: vNuevoServicio, editserv: vEditarServicio, plan: vCambiarPlan, pausa: vPausa, ordenes: vOrdenes, orden: vOrden, movimientos: vMovimientos, negocio: vNegocio,
-    mas: vMas, mapa: vMapaGeneral, guia: vGuia, avisos: vAvisos, perfil: vPerfil, recordatorios: vRecordatorios, dashboard: vDashboard, config: vConfig, nuevo: vFormCliente, editar: vFormCliente, sistema: vSistema, pppoe: vPPPoE, asignar: vAsignarPPPoE }[ruta] || vInicio;
+    mas: vMas, mapa: vMapaGeneral, guia: vGuia, avisos: vAvisos, perfil: vPerfil, recordatorios: vRecordatorios, dashboard: vDashboard, config: vConfig, nuevo: vFormCliente, editar: vFormCliente, sistema: vSistema, renovar: vRenovar, pppoe: vPPPoE, asignar: vAsignarPPPoE }[ruta] || vInicio;
   if (!op.conservar) { window.scrollTo(0, 0); cerrarModal(); }
-  return Promise.resolve(v(decodeURIComponent(arg || ''))).catch((e) => { vista().innerHTML = `<p class="error">${esc(e.message)}</p>`; });
+  return Promise.resolve(v(decodeURIComponent(arg || ''))).then(() => etiquetarCampos(vista()))
+    .catch((e) => { vista().innerHTML = `<p class="error">${esc(e.message)}</p>`; });
+}
+
+/**
+ * (1.36.0) Un <label> con el botón ⓘ adentro etiqueta al botón y no al campo: el lector de pantalla
+ * no decía qué se escribe. Se pone el texto del label como aria-label del campo.
+ */
+function etiquetarCampos(raiz) {
+  if (!raiz) return;
+  raiz.querySelectorAll('label').forEach((l) => {
+    if (!l.querySelector('button')) return;
+    const c = l.querySelector('input:not([type=hidden]):not([type=checkbox]):not([type=radio]), select, textarea');
+    if (!c || c.getAttribute('aria-label')) return;
+    const t = [...l.childNodes].filter((n) => n.nodeType === 3).map((n) => n.textContent).join(' ').replace(/[*\s]+/g, ' ').trim();
+    if (t) c.setAttribute('aria-label', t);
+  });
 }
 
 // ---- INICIO ------------------------------------------------------------------------
@@ -217,36 +258,53 @@ async function vInicio() {
   const riesgo = (D.convenios || []).filter((v) => v.ESTADO === 'VIGENTE' && estadoConvenio(v).riesgo).length;
   const pend = (await pendientesDeEnvio()).length;
   const avMedias = await kvGet('avisoAbierto');
+  const porRenovar = await faltaRenovarInicio();
   const h = new Date().getHours();
   const saludo = h < 12 ? 'Buenos días' : h < 19 ? 'Buenas tardes' : 'Buenas noches';
+  // (1.37.0) primero lo urgente (solo si hay algo), luego los accesos del día y aparte el resumen del negocio
+  const atrasadas = pendOt.filter((o) => fechaOrden(o) && fechaOrden(o) < hoyISOv).length;
+  const urgentes = [
+    deHoy.length || atrasadas ? { href: '#/ordenes', icono: 'lista', t: 'Órdenes', sub: [deHoy.length ? `${deHoy.length} para hoy` : '', atrasadas ? `${atrasadas} atrasada${atrasadas > 1 ? 's' : ''}` : ''].filter(Boolean).join(' · '), color: 'azul', cuenta: deHoy.length + atrasadas, alerta: true } : null,
+    aCortar ? { href: '#/cortar', icono: 'cortar', t: 'A cortar', sub: '30 días o más de atraso', color: 'rojo', cuenta: aCortar, alerta: true } : null,
+    pend ? { href: '#/cola', icono: 'cola', t: 'Por enviar', sub: 'operaciones sin enviar', color: 'gris', cuenta: pend, alerta: true } : null,
+    avMedias ? { href: '#/avisos', icono: 'chat', t: 'Recordatorio a medias', sub: 'marque si se envió', color: 'verde', cuenta: 1, alerta: true } : null,
+    riesgo ? { href: '#/convenios', icono: 'calculadora', t: 'Convenios en riesgo', sub: 'cuotas atrasadas', color: 'ambar', cuenta: riesgo, alerta: true } : null,
+    porRenovar ? { href: '#/renovar', icono: 'calendario', t: `Renovar ${anioRenovar()}`, sub: porRenovar > 0 ? 'clientes sin cuotas' : 'revisar cuotas del año', color: 'ambar', cuenta: porRenovar > 0 ? porRenovar : '', alerta: true } : null,
+  ].filter(Boolean);
+  const conServicio = n((r) => r.ESTADO === 'Activo' || r.ESTADO === 'Moroso'), morosos = n((r) => r.ESTADO === 'Moroso');
   vista().innerHTML = `
     <div class="saludo"><p class="eyebrow">${esc(txtFecha(hoyISO()))}</p><h1>${saludo}, ${esc(String(PERFIL.nombre).split(' ')[0])}</h1></div>
-    <a class="cta" href="#/buscar">${ic('cobrar')}<span class="txt"><b>Cobrar</b><small>Buscar cliente y registrar un pago</small></span>${ic('flecha', 'fin')}</a>
-    <h3>Para hoy</h3>
-    ${tarjetasAccion([
-      { href: '#/ordenes', icono: 'lista', t: 'Órdenes', sub: deHoy.length ? `${deHoy.length} para hoy` : pendOt.length ? 'pendientes' : 'sin pendientes', color: 'azul', cuenta: pendOt.length || '', alerta: deHoy.length > 0 },
-      { href: '#/cortar', icono: 'cortar', t: 'A cortar', sub: '30 días o más', color: 'rojo', cuenta: aCortar || '', alerta: aCortar > 0 },
-      riesgo ? { href: '#/convenios', icono: 'calculadora', t: 'Convenios en riesgo', sub: 'cuotas atrasadas', color: 'ambar', cuenta: riesgo, alerta: true } : null,
-      pend ? { href: '#/cola', icono: 'cola', t: 'Por enviar', sub: 'operaciones en cola', color: 'gris', cuenta: pend, alerta: true } : null,
-      avMedias ? { href: '#/avisos', icono: 'chat', t: 'Recordatorio a medias', sub: 'marque si se envió', color: 'verde', cuenta: 1, alerta: true } : null,
-    ], 'dos')}
-    <section class="cifras" aria-label="Resumen">
-      <div><span>Activos</span><b>${n((r) => r.ESTADO === 'Activo' || r.ESTADO === 'Moroso')}</b></div>
-      <div class="peligro"><span>Morosos</span><b>${n((r) => r.ESTADO === 'Moroso')}</b></div>
-      <div><span>Cortados</span><b>${n((r) => r.ESTADO === 'Cortado')}</b></div>
-      <div class="ancho peligro"><span>Deuda vencida total</span><b>${soles(deuda)}</b></div>
-      <a class="ancho ok" href="#/hoy"><span>Mis cobros de hoy · ${hoy.items.length} recibo(s)</span><b>${soles(hoy.total)}</b></a>
-    </section>
-    <h3>Accesos rápidos</h3>
-    ${tarjetasAccion([
-      { href: '#/nuevo', icono: 'nuevoCliente', t: 'Nuevo cliente', color: 'verde' },
-      { href: '#/nuevaorden/libre', icono: 'documento', t: 'Nueva orden', color: 'azul' },
-      { href: '#/mapa', icono: 'mapa', t: 'Mapa general', color: 'cian' },
-      { href: '#/avisos', icono: 'chat', t: 'Recordatorio masivo', color: 'verde' },
-      { href: '#/dashboard', icono: 'grafico', t: 'Dashboard', color: 'violeta' },
-      { href: '#/movimientos', icono: 'reloj', t: 'Movimientos', color: 'cian' },
-    ], 'dos')}
-    <button class="btn secundario" id="btnSync">${ic('sync')}Sincronizar ahora</button>`;
+    <div class="inicio-grid">
+      <div class="inicio-principal">
+        <a class="cta" href="#/buscar">${ic('cobrar')}<span class="txt"><b>Cobrar</b><small>Buscar cliente y registrar un pago</small></span>${ic('flecha', 'fin')}</a>
+        <h3 class="tit-ic">${ic('alerta')}Urgente</h3>
+        ${urgentes.length ? tarjetasAccion(urgentes, 'dos') : `<p class="globo ok">${ic('check')}<span>Nada urgente por ahora: sin órdenes para hoy, nadie a cortar y todo enviado.</span></p>`}
+        <h3>Accesos rápidos</h3>
+        ${tarjetasAccion([
+          { href: '#/buscar', icono: 'buscar', t: 'Buscar cliente', sub: 'Ficha, editar datos', color: 'azul' },
+          { href: '#/nuevo', icono: 'nuevoCliente', t: 'Nuevo cliente', sub: 'Registro por pasos', color: 'verde' },
+          { href: '#/avisos', icono: 'chat', t: 'Recordatorio masivo', sub: 'WhatsApp uno por uno', color: 'verde' },
+          { href: '#/ordenes', icono: 'lista', t: 'Órdenes', sub: pendOt.length ? `${pendOt.length} pendiente${pendOt.length > 1 ? 's' : ''}` : 'Sin pendientes', color: 'azul' },
+          { href: '#/nuevaorden/libre', icono: 'documento', t: 'Nueva orden', sub: 'Trabajo o tarea', color: 'violeta' },
+          { href: '#/mapa', icono: 'mapa', t: 'Mapa general', sub: 'Clientes por color', color: 'cian' },
+        ], 'dos')}
+      </div>
+      <aside class="inicio-lateral" aria-label="Resumen">
+        <a class="hero-cobros" href="#/hoy"><span class="eyebrow">Mis cobros de hoy</span><b>${soles(hoy.total)}</b><small>${plural(hoy.items.length, 'recibo')} · ver detalle</small></a>
+        ${seccion('inicioResumen', 'Resumen del negocio', `<section class="cifras" aria-label="Resumen del negocio">
+          <div><span>Con servicio</span><b>${conServicio}</b></div>
+          <div class="peligro"><span>Morosos ${ayuda('Con servicio y morosos', 'Con servicio: clientes activos, estén al día o no.\nMorosos: de esos, los que tienen al menos una cuota vencida.\nAl día = con servicio − morosos.')}</span><b>${morosos}</b></div>
+          <div><span>Cortados</span><b>${n((r) => r.ESTADO === 'Cortado')}</b></div>
+          <div class="ancho peligro"><span>Deuda vencida total</span><b>${soles(deuda)}</b></div>
+        </section>
+        ${tarjetasAccion([
+          { href: '#/dashboard', icono: 'grafico', t: 'Dashboard', sub: 'Recaudación y morosidad', color: 'violeta' },
+          { href: '#/movimientos', icono: 'reloj', t: 'Movimientos', sub: 'Cortes, altas, cambios', color: 'cian' },
+        ])}`, undefined, true)}
+        <button class="btn secundario" id="btnSync">${ic('sync')}Sincronizar ahora</button>
+      </aside>
+    </div>`;
+  prepararSecciones(vista());
   $('#btnSync').onclick = sincronizarManual;
   revisarAvisos();
 }
@@ -266,7 +324,7 @@ async function vBuscar() {
   const f = Object.assign({ zona: '', estado: '' }, (await kvGet('filtrosBuscar')) || {});
   const zonas = [...new Set(D.clientes.map((c) => c.ZONA).filter(Boolean))].sort();
   const opt = (v, t, sel) => `<option value="${esc(v)}" ${String(v) === String(sel) ? 'selected' : ''}>${esc(t)}</option>`;
-  vista().innerHTML = `<input id="q" class="buscador" type="search" placeholder="Nombre, DNI, PPPoE, teléfono o ID" autocomplete="off" autofocus>
+  vista().innerHTML = `<input id="q" class="buscador" type="search" aria-label="Buscar cliente" placeholder="Nombre, DNI, PPPoE, teléfono o ID" autocomplete="off" autofocus>
     <div class="filtros"><label>Zona<select id="fZona">${opt('', 'Todas', f.zona)}${zonas.map((z) => opt(z, z, f.zona)).join('')}</select></label>
       <label>Estado<select id="fEstado">${ESTADOS_BUSCAR.map(([v, t]) => opt(v, t, f.estado)).join('')}</select></label></div>
     <p class="sub" id="cuenta"></p>
@@ -283,7 +341,7 @@ async function vBuscar() {
   const pintar = () => {
     const q = $('#q').value, filtrando = f.zona || f.estado;
     const lista = buscarClientes(q, q || filtrando ? 300 : 40, cumple);
-    $('#cuenta').textContent = q || filtrando ? `${lista.length}${lista.length >= 300 ? '+' : ''} cliente(s)` : '';
+    $('#cuenta').textContent = q || filtrando ? `${plural(lista.length, 'cliente')}${lista.length >= 300 ? ' o más' : ''}` : '';
     $('#res').innerHTML = lista.map((c) => {
       const r = D.resumen[c.ID_CLIENTE] || {};
       return `<li><a href="#/cliente/${esc(c.ID_CLIENTE)}">
@@ -313,11 +371,11 @@ document.addEventListener('click', (e) => {
 });
 
 /** Desplegable que recuerda si se dejó abierto (kv "secciones"). */
-const seccion = (clave, titulo, html, cuenta) => `<details class="plegable" data-sec="${esc(clave)}"><summary><span>${esc(titulo)}${cuenta !== undefined ? ` <span class="cuenta">${cuenta}</span>` : ''}</span>${ic('abajo')}</summary><div class="plegable-cuerpo">${html}</div></details>`;
+const seccion = (clave, titulo, html, cuenta, abierto = false) => `<details class="plegable" data-sec="${esc(clave)}"${abierto ? ' open' : ''}><summary><span>${esc(titulo)}${cuenta !== undefined ? ` <span class="cuenta">${cuenta}</span>` : ''}</span>${ic('abajo')}</summary><div class="plegable-cuerpo">${html}</div></details>`;
 async function prepararSecciones(raiz) {
   const est = (await kvGet('secciones')) || {};
   raiz.querySelectorAll('details.plegable[data-sec]').forEach((d) => {
-    if (est[d.dataset.sec]) d.open = true;
+    if (d.dataset.sec in est) d.open = !!est[d.dataset.sec];
     d.addEventListener('toggle', async () => { const e = (await kvGet('secciones')) || {}; e[d.dataset.sec] = d.open; await kvSet('secciones', e); });
   });
 }
@@ -376,23 +434,20 @@ async function vCliente(id) {
   const sueltos = vivos.filter((s) => !enDuo(s));
   vista().innerHTML = `
     <section class="ficha">
-      <h2>${esc(c.NOMBRES)}</h2>
+      <div class="ficha-cab"><h2>${esc(c.NOMBRES)}</h2>
+        <a class="btn-editar" href="#/editar/${esc(id)}" title="Editar datos del cliente">${ic('editar')}<span>Editar datos</span></a></div>
       <p class="sub">${esProvisional(id) ? '<span class="chip e-pend">Nuevo · sin enviar</span>' : esc(id)} · DNI/RUC ${esc(c.DNI_RUC)} · <span class="chip ${claseEstado(r.ESTADO)}">${esc(r.ESTADO)}</span></p>
       ${esProvisional(id) ? `<p class="aviso">${ic('info')}<span>Cliente creado en este celular. Puede cobrarle y editarlo ya: todo se envía solo al volver la señal y entonces recibe su código (CLI-…).</span></p>` : ''}
       <div class="deuda ${Number(r.DEUDA_VENCIDA) > 0 ? 'roja' : 'verde'}">
-        <span>Deuda vencida</span><b>${soles(r.DEUDA_VENCIDA)}</b><small>${r.MESES_ADEUDA || 0} mes(es) · ${Number(r.DIAS_ATRASO) > 0 ? txtMora(r.DIAS_ATRASO) + ' de atraso' : 'al día'}${r.ALERTA ? ' · ' + esc(r.ALERTA) : ''}</small>
+        <span>Deuda vencida</span><b>${soles(r.DEUDA_VENCIDA)}</b><small>${plural(r.MESES_ADEUDA || 0, 'mes')} · ${Number(r.DIAS_ATRASO) > 0 ? txtMora(r.DIAS_ATRASO) + ' de atraso' : 'al día'}${/CORTAR/.test(r.ALERTA || '') ? ' · ' + esc(r.ALERTA) : ''}</small>
       </div>
-      ${enCola.length ? `<p class="aviso">${ic('reloj')}<span>${enCola.length} operación(es) en cola de envío.</span></p>` : ''}
+      ${enCola.length ? `<p class="aviso">${ic('reloj')}<span>${plural(enCola.length, 'operación')} en cola de envío.</span></p>` : ''}
       <a class="btn grande verde" href="#/cobrar/${esc(id)}">${ic('cobrar')}Cobrar</a>
       <div class="botones">
         ${c.TELEFONO ? `<a class="btn" href="tel:${esc(c.TELEFONO)}">${ic('telefono')}Llamar</a>` : ''}
         <button class="btn" id="btnRecordatorio">${ic('chat')}Recordar</button>
         <a class="btn" href="#/ecuenta/${esc(id)}">${ic('grafico')}Cuenta</a>
-        <a class="btn" href="#/ajustar/${esc(id)}">${ic('ajustes')}Ajustar</a>
-        <button class="btn" id="btnConvenio">${ic('calculadora')}Convenio</button>
-        <button class="btn" id="btnContrato">${ic('documento')}Contrato</button>
-        <button class="btn" id="btnOrden">${ic('lista')}Orden</button>
-        <a class="btn" href="#/editar/${esc(id)}">${ic('editar')}Editar</a>
+        <button class="btn" id="btnMasCli" aria-haspopup="dialog">${ic('puntos')}Más</button>
       </div>
       <h3 class="tit-ic">Datos ${obs ? ayuda('Observaciones', obs, 'chat') : ''}<button type="button" class="info" id="btnClaves" aria-label="Ver claves WiFi / router">${ic('llave')}</button></h3>
       <dl class="datos">
@@ -435,19 +490,18 @@ async function vCliente(id) {
       aviso(e.message, 'error');
     } finally { b.disabled = false; }
   };
-  $('#btnContrato').onclick = () => verContrato(id, r);
-  $('#btnConvenio').onclick = () => {
+  // (1.36.0) la ficha muestra 4 botones; el resto va en "Más" (antes eran 8 a la vista)
+  const abrirConvenio = () => {
     const tj = vista().querySelector('.servicio.convenio');        // convenio vigente o castigo: se muestra su tarjeta
     if (tj) { tj.scrollIntoView({ behavior: 'smooth', block: 'center' }); tj.classList.add('resaltar'); return; }
     if (!cargosDe(id).length) return aviso('No tiene montos pendientes para un convenio.', 'error');
     location.hash = '#/convenio/' + id;
   };
-  $('#btnOrden').onclick = () => {
-    if (!vivos.length) return aviso('Sin servicios: use Más → Órdenes → Orden libre.', 'error');
-    const base = duo ? duo.internet[0] : null;
-    if (vivos.length === 1 || base) { location.hash = '#/ordenserv/' + (base || vivos[0]).ID_SERV; return; }
-    menuOpciones('¿Orden para qué servicio?', vivos.map((s) => ({ t: `${nombreServicio(s.PLAN)} · ${s.ESTADO}`, icono: esCatv(s) ? 'tv' : 'wifi', href: '#/ordenserv/' + s.ID_SERV })));
-  };
+  $('#btnMasCli').onclick = () => menuOpciones('Más acciones', [
+    { t: 'Ajustar la cuenta', icono: 'ajustes', href: '#/ajustar/' + id },
+    { t: 'Convenio de pago', icono: 'calculadora', fn: abrirConvenio },
+    { t: 'Contrato (renovar año)', icono: 'documento', fn: () => verContrato(id, r) },
+  ]);
   vista().querySelectorAll('[data-revertir]').forEach((b) => { b.onclick = () => revertirConvenio(b.dataset.revertir); });
   vista().querySelectorAll('[data-menu]').forEach((b) => { b.onclick = () => menuServicio(b.dataset.menu); });
   vista().querySelectorAll('[data-orden-corte]').forEach((b) => { b.onclick = () => ordenCorte(b.dataset.ordenCorte); });
@@ -475,7 +529,7 @@ function botonesServicio(s, idMenu) {
   if (s.ESTADO === 'Activo') b.push(`<a class="mini rojo" href="#/corte/${esc(s.ID_SERV)}">${ic('cortar')}Cortar</a>`);
   if ((s.ESTADO === 'Cortado' || s.ESTADO === 'Suspendido' || s.ESTADO === 'Baja') && !pausaDe(s.ID_SERV)) b.push(`<a class="mini verde" href="#/reactivar/${esc(s.ID_SERV)}">${ic('check')}Reactivar</a>`);
   if (s.ESTADO === 'Cortado') b.push(`<button class="mini" data-aviso-corte="1">${ic('chat')}Aviso</button>`);
-  if (s.ESTADO !== 'Baja') b.push(`<a class="mini" href="#/ordenserv/${esc(s.ID_SERV)}">${ic('documento')}Orden</a>`);
+  if (s.ESTADO !== 'Baja') b.push(`<a class="mini" href="#/ordenserv/${esc(s.ID_SERV)}" title="Orden de servicio (visita técnica)">${ic('documento')}Orden de servicio</a>`);
   b.push(`<button class="mini" data-menu="${esc(idMenu || s.ID_SERV)}">${ic('puntos')}Más</button>`);
   return `<div class="acc-serv">${b.join('')}</div>`;
 }
@@ -519,7 +573,6 @@ function menuServicio(idServ) {
   }
   if (pa) op.push({ t: pa.ESTADO === 'Activa' ? 'Terminar pausa hoy' : 'Cancelar pausa', icono: 'reloj', fn: () => terminarPausa(s.ID_SERV) });
   if ((s.ESTADO === 'Cortado' || s.ESTADO === 'Suspendido' || s.ESTADO === 'Baja') && !pa) op.push({ t: s.ESTADO === 'Baja' ? 'Volver a activar (cliente que regresa)' : 'Reactivar', icono: 'check', href: '#/reactivar/' + s.ID_SERV, clase: 'verde' });
-  if (s.ESTADO !== 'Baja') op.push({ t: 'Orden de servicio (visita técnica)', icono: 'documento', href: '#/ordenserv/' + s.ID_SERV });
   if (s.ESTADO === 'Baja') op.push({ t: 'Quitar: era un duplicado', icono: 'borrar', clase: 'rojo', fn: () => quitarDuplicado(s) });
   op.push({ t: 'Corregir datos del servicio (modo, nombre, nota)', icono: 'editar', href: '#/editserv/' + s.ID_SERV });
   menuOpciones(`${nombreServicio(s.PLAN)} · ${s.ID_SERV}`, op);
@@ -570,20 +623,24 @@ function verContrato(id, r) {
   const anio = Number(hoyISO().slice(0, 4)) + 1, idsServ = new Set(activos.map((s) => s.ID_SERV));
   const anios = [...new Set(D.cargos.filter((k) => idsServ.has(k.ID_SERV) && k.CONCEPTO === 'MENSUALIDAD').map((k) => String(k.PERIODO).slice(0, 4)))].sort();
   const yaTiene = anios.includes(String(anio)), deuda = Number(r.DEUDA_VENCIDA) || 0;
-  const puede = activos.length && !yaTiene && !(deuda > 0);
+  // (1.36.0) con deuda vencida también se puede, si el dueño lo marca a propósito
+  const conDeuda = deuda > 0, puede = activos.length && !yaTiene;
   const motivo = !activos.length ? 'No tiene servicios activos.' : yaTiene ? `El contrato ${anio} ya está renovado.`
-    : deuda > 0 ? `Se habilita cuando no tenga deuda vencida (debe ${soles(deuda)}).` : `Genera las cuotas de ENE a DIC ${anio}.`;
+    : conDeuda ? `Tiene deuda vencida de ${soles(deuda)}. Para renovar igual, marque la casilla.` : `Genera las cuotas de ENE a DIC ${anio}.`;
   const m = modal(`<h3 id="dlgT">Contrato</h3><p class="sub">${esc(c.NOMBRES)}</p>
     <dl><dt>Servicios activos</dt><dd>${activos.map((s) => esc(nombreServicio(s.PLAN)) + ' ' + soles(s.TARIFA)).join(' + ') || '—'}</dd>
       <dt>Años con cuotas</dt><dd>${esc(anios.join(', ') || '—')}</dd></dl>
     <p class="aviso">${ic('documento')}<span>${esc(motivo)}</span></p>
-    <div class="acciones"><button class="btn" id="ctNo">Cerrar</button><button class="btn verde" id="ctSi" ${puede ? '' : 'disabled aria-disabled="true"'}>Renovar ${anio}</button></div>`);
+    ${puede && conDeuda ? '<label class="check"><input type="checkbox" id="ctDeuda"> Renovar aunque tenga deuda</label>' : ''}
+    <div class="acciones"><button class="btn" id="ctNo">Cerrar</button><button class="btn verde" id="ctSi" ${puede && !conDeuda ? '' : 'disabled aria-disabled="true"'}>Renovar ${anio}</button></div>`);
   prepararDialogo(m, () => {});
   m.querySelector('#ctNo').onclick = cerrarModal;
-  m.querySelector('#ctSi').onclick = async () => {
+  const casilla = m.querySelector('#ctDeuda'), boton = m.querySelector('#ctSi');
+  if (casilla) casilla.onchange = () => { boton.disabled = !casilla.checked; boton.setAttribute('aria-disabled', String(!casilla.checked)); };
+  boton.onclick = async () => {
     cerrarModal();
-    if (!(await confirmar(`Se generarán las cuotas de ENE a DIC ${anio} para los servicios activos de ${c.NOMBRES}.`, { titulo: `¿Renovar contrato ${anio}?`, si: 'Renovar' }))) return;
-    await encolar({ tipo: 'RENOVAR_ANIO', idCliente: id, datos: { anio } });
+    if (!(await confirmar(`Se generarán las cuotas de ENE a DIC ${anio} para los servicios activos de ${c.NOMBRES}.${conDeuda ? ` La deuda de ${soles(deuda)} se mantiene.` : ''}`, { titulo: `¿Renovar contrato ${anio}?`, si: 'Renovar' }))) return;
+    await encolar({ tipo: 'RENOVAR_ANIO', idCliente: id, datos: { anio, conDeuda } });
     aviso(navigator.onLine ? 'Renovación enviada.' : 'Guardada: se enviará al volver la señal.');
   };
 }
@@ -637,11 +694,11 @@ function vNuevoServicio(idCli) {
     <label>Plan *<select id="ns_plan"><option value="">— elegir —</option>${planes.map((p) => `<option data-t="${Number(p.TARIFA)}" ${sug && p.PLAN === sug.PLAN ? 'selected' : ''}>${esc(p.PLAN)}</option>`).join('')}</select></label>
     <label>Precio (S/ al mes) *<input id="ns_tarifa" type="number" step="0.10" inputmode="decimal" value="${sug ? Number(sug.TARIFA) : ''}"></label>
     <label class="tit-ic">Modo / equipo * ${ayuda('Modo / equipo', 'Indica cómo está instalado el servicio (ONU, antena, DUO+CATV…).\nSi el cliente tiene internet y TV, use el mismo modo en los dos.\nLa lista se edita en Más → Configuración.')}
-      <select id="ns_modo"><option value=""></option>${opcionesModo(modoBase)}</select></label>
+      <select id="ns_modo" aria-label="Modo / equipo"><option value=""></option>${opcionesModo(modoBase)}</select></label>
     <div id="ns_pppWrap"><span class="etq">PPPoE del internet</span>${campoPPPoE('ns_ppp', '', { titulo: 'PPPoE del internet' })}</div>
     <label class="check" id="ns_igualWrap" hidden><input type="checkbox" id="ns_igual" checked> Poner este modo también en los otros servicios del cliente</label>
     <label class="tit-ic">Fecha de instalación ${ayuda('Fecha de instalación', 'El día en que el cliente empezó a tener el servicio.\nSi ya lo tenía hace meses (se olvidó registrarlo), ponga esa fecha: se crean los meses desde entonces y los que ya vencieron quedan como deuda.')}
-      <input id="ns_fecha" type="date" value="${hoyISO()}" max="${hoyISO()}" min="${sumarMesTxt(hoyISO().slice(0, 7), -36)}-01"></label>
+      <input id="ns_fecha" type="date" aria-label="Fecha de instalación" value="${hoyISO()}" max="${hoyISO()}" min="${sumarMesTxt(hoyISO().slice(0, 7), -36)}-01"></label>
     <label>Primer mes (S/)<input id="ns_pm" type="number" min="0" step="0.10" inputmode="decimal"><small class="sub" id="ns_pmNota"></small></label>
     <div id="ns_cuotas"></div>
     <div class="aviso" id="ns_previo" hidden></div>
@@ -765,13 +822,15 @@ async function vCobrar(id) {
     const attrs = `class="mes-grupo ${futuro ? 'futuro' : ''}" ${futuro ? 'data-futuro="1"' : ''}`;
     if (g.cargos.length === 1) return `<div ${attrs}>${filaCargo(g.cargos[0], marcado, false)}</div>`;
     const saldo = r2(g.cargos.reduce((s, k) => s + Number(k.SALDO), 0)), est = peor(g.cargos);
+    // (1.37.0) cada mes con varios servicios tiene su propio "Detalle" (antes, una casilla "Ver por servicio" para todos)
     return `<div ${attrs}>
-      <label class="cargo">
+      <div class="mes-fila"><label class="cargo">
         <input type="checkbox" class="todo-mes" ${marcado ? 'checked' : ''} aria-label="Todo ${esc(txtPeriodo(g.ym))}">
         <span class="per">${esc(txtPeriodo(g.ym))}</span>
         <span class="det">${g.cargos.map((k) => esc(nombreCorto(k)) + ' ' + soles(k.SALDO).slice(3)).join(' + ')}</span>
         <span class="chip ${claseEstado(est)}">${esc(est)}</span>
         <b>${soles(saldo)}</b></label>
+        <button type="button" class="det-mes" data-det="hijos${n}" aria-expanded="false" aria-controls="hijos${n}" title="Ver y marcar cada servicio">${ic('abajo')}<span>Detalle</span></button></div>
       <div class="hijos" id="hijos${n}" hidden>${g.cargos.map((k) => filaCargo(k, marcado, true)).join('')}</div>
     </div>`;
   };
@@ -786,9 +845,8 @@ async function vCobrar(id) {
         <button type="button" class="mini" id="selTodo">Todo</button>
         <button type="button" class="mini" id="selNada">Ninguno</button>
         <label class="mini check"><input type="checkbox" id="verFut"> Adelantar meses</label>
-        ${hayGrupos ? '<label class="mini check"><input type="checkbox" id="porServ"> Ver por servicio</label>' : ''}
+        ${hayGrupos ? ayuda('Internet y TV del mismo mes', 'Cada mes cobra INTERNET y CATV juntos.\nSi el cliente paga solo uno, toque "Detalle" en ese mes y desmarque el otro servicio.') : ''}
       </div>
-      ${hayGrupos ? '<p class="sub">Cada mes cobra INTERNET y CATV juntos. Si paga solo uno, marque "Ver por servicio".</p>' : ''}
       <div id="cargos" class="cargos">${meses.map(grupo).join('') || '<p class="vacio">No tiene meses pendientes.</p>'}</div>
       <div class="total">Seleccionado: <b id="tSel">S/ 0.00</b></div>
       <label>Monto recibido (S/)<input id="monto" type="number" inputmode="decimal" step="0.10" min="0"></label>
@@ -831,9 +889,13 @@ async function vCobrar(id) {
       e.target.closest('.mes-grupo').querySelectorAll('input[data-saldo]').forEach((x) => { x.checked = e.target.checked; });
     recalc();
   });
-  if ($('#porServ')) $('#porServ').onchange = (e) => {
-    document.querySelectorAll('#cargos .hijos').forEach((h) => { h.hidden = !e.target.checked; });
-  };
+  $('#cargos').addEventListener('click', (e) => {
+    const b = e.target.closest('.det-mes');
+    if (!b) return;
+    const h = document.getElementById(b.dataset.det), abrir = h.hidden;
+    h.hidden = !abrir; b.setAttribute('aria-expanded', String(abrir)); b.classList.toggle('abierto', abrir);
+    b.querySelector('span').textContent = abrir ? 'Ocultar' : 'Detalle';
+  });
   $('#monto').addEventListener('input', validarMonto);
   $('#selVenc').onclick = () => { visibles().forEach((x) => { x.checked = !x.closest('.mes-grupo').dataset.futuro; }); recalc(); };
   $('#selTodo').onclick = () => { visibles().forEach((x) => { x.checked = true; }); recalc(); };
@@ -1216,7 +1278,7 @@ async function vMapaGeneral() {
       <button type="button" class="btn-mapa arriba" id="mgFull" aria-label="Pantalla completa" aria-pressed="false">${ic('ampliar')}</button>
       <button type="button" class="btn-mapa" id="mgYo" aria-label="Mi ubicación">${ic('ubicacion')}</button></div></div>
     <p class="sub" id="mgTxt"></p>
-    ${sinUbic ? `<p class="globo">${ic('info')}<span>${sinUbic} cliente(s) aún no tienen ubicación guardada y no aparecen en el mapa.</span></p>` : ''}`;
+    ${sinUbic ? `<p class="globo">${ic('info')}<span>${plural(sinUbic, 'cliente')} aún no tienen ubicación guardada y no aparecen en el mapa.</span></p>` : ''}`;
   const pintarChips = (cuenta) => {
     $('#mgF').innerHTML = Object.entries(MAPA_CAT).map(([k, c]) => `<button type="button" class="chip-mapa c-${c.color} ${ver[k] ? 'sel' : ''}" data-cat="${k}" aria-pressed="${ver[k]}">
       <span class="mk mk-${c.color} ${c.forma || ''}">${ic(c.icono)}</span>${esc(c.t)} <b>${cuenta[k] || 0}</b></button>`).join('');
@@ -1243,7 +1305,7 @@ async function vMapaGeneral() {
   const globo = (x) => {
     const tel = x.cli && (x.cli.TELEFONO || ''), r = x.cli ? D.resumen[x.cli.ID_CLIENTE] || {} : {};
     const cab = x.ot ? `<b>${esc(OT_NOMBRE[x.ot.tipo] || x.ot.tipo)}</b><small>${esc(x.ot.detalle || '')}</small>${x.cli ? `<small>${esc(x.cli.NOMBRES)}</small>` : ''}`
-      : `<b>${esc(x.cli.NOMBRES)}</b><small>${esc(x.cli.ID_CLIENTE)} · ${esc(x.cat === 'cortar' ? 'A CORTAR' : r.ESTADO || '')}${Number(r.MESES_ADEUDA) > 0 ? ' · ' + esc(r.MESES_ADEUDA) + ' mes(es)' : ''}${Number(r.DEUDA_VENCIDA) > 0 ? ' · debe ' + soles(r.DEUDA_VENCIDA) : ''}</small>`;
+      : `<b>${esc(x.cli.NOMBRES)}</b><small>${esc(x.cli.ID_CLIENTE)} · ${esc(x.cat === 'cortar' ? 'A CORTAR' : r.ESTADO || '')}${Number(r.MESES_ADEUDA) > 0 ? ' · ' + esc(plural(r.MESES_ADEUDA, 'mes')) : ''}${Number(r.DEUDA_VENCIDA) > 0 ? ' · debe ' + soles(r.DEUDA_VENCIDA) : ''}</small>`;
     return `<div class="globo-mapa">${cab}${x.zona ? `<small>${ic('ubicacion')}${esc(x.zona)}</small>` : ''}<div class="globo-acc">
       ${x.ot ? `<a class="mini" href="#/orden/${encodeURIComponent(x.ot.ref)}">${ic('lista')}Ver orden</a>` : ''}
       ${x.cli && x.cli.ID_CLIENTE ? `<a class="mini" href="#/cliente/${esc(x.cli.ID_CLIENTE)}">${ic('usuario')}Ficha</a>` : ''}
@@ -1262,7 +1324,7 @@ async function vMapaGeneral() {
         keyboard: true, title: x.ot ? (OT_NOMBRE[x.ot.tipo] || '') : x.cli.NOMBRES }).bindPopup(globo(x), { maxWidth: 260 }).addTo(capa);
     });
     pintarChips(cuenta);
-    $('#mgTxt').textContent = `${visibles.length} punto(s) en el mapa${zona ? ' · zona ' + zona : ''}.`;
+    $('#mgTxt').textContent = `${plural(visibles.length, 'punto')} en el mapa${zona ? ' · zona ' + zona : ''}.`;
     if (primera && visibles.length) { mapa.fitBounds(L.latLngBounds(visibles), { padding: [30, 30], maxZoom: 16 }); primera = false; }
   }
   $('#mgZona').onchange = () => { zona = $('#mgZona').value; kvSet('mapaZona', zona); primera = true; pintar(); };
@@ -1294,7 +1356,7 @@ function vConfig() {
     <h3>Planes y precios</h3>
     <button class="btn verde" id="nuevoPlan">${ic('agregar')}Nuevo plan</button>
     <ul class="lista">${D.planes.map((p) => `<li><a href="#" data-plan="${esc(p.PLAN)}"><div><b>${esc(p.PLAN)}</b>
-      <small>${esc(p.CODIGO || '')} · ${servActivos(p.PLAN)} servicio(s) activo(s)</small></div>
+      <small>${esc(p.CODIGO || '')} · ${plural(servActivos(p.PLAN), 'servicio activo')}</small></div>
       <div class="der"><b>${soles(p.TARIFA)}</b>${p.ACTIVO === 'No' ? '<small class="error">inactivo</small>' : ''}</div></a></li>`).join('')}</ul>
     ${tipos.map(([t, tit]) => `<h3>${tit}</h3>
       <div class="chips">${D.listas.filter((x) => x.TIPO === t && x.VALOR !== 'MIGRADO').map((x) =>
@@ -1309,7 +1371,7 @@ function vConfig() {
       <label>Código<input id="pCod" value="${esc(p ? p.CODIGO || '' : '')}"></label>
       <label>Tarifa mensual (S/)<input id="pTar" type="number" step="0.10" inputmode="decimal" value="${p ? Number(p.TARIFA) : ''}"></label>
       <label class="check"><input type="checkbox" id="pAct" ${!p || p.ACTIVO !== 'No' ? 'checked' : ''}> Plan activo (aparece al registrar clientes)</label>
-      ${n ? `<div class="aviso"><label class="check"><input type="checkbox" id="pApl"> Aplicar la nueva tarifa a los <b>${n}</b> servicio(s) activo(s) de este plan</label>
+      ${n ? `<div class="aviso"><label class="check"><input type="checkbox" id="pApl"> Aplicar la nueva tarifa a los <b>${plural(n, 'servicio activo')}</b> de este plan</label>
         <label>Desde el mes<input id="pDesde" type="month" value="${proximo}"></label>
         <small>Solo cambian las cuotas SIN pagos desde ese mes. Si no lo marca, los clientes actuales conservan su precio.</small></div>` : ''}
       <button class="btn grande verde" id="pOk">GUARDAR</button><button class="btn secundario" id="pNo">Cancelar</button>`);
@@ -1322,7 +1384,7 @@ function vConfig() {
       const aplicar = !!(fondo.querySelector('#pApl') && $('#pApl').checked);
       const desde = aplicar ? $('#pDesde').value : '';
       if (aplicar && !desde) return aviso('Elija desde qué mes rige la nueva tarifa.', 'error');
-      if (aplicar && !(await confirmar(`Se cambiará a ${soles(tarifa)} la mensualidad de ${n} servicio(s) desde ${desde}.`, { titulo: 'Aplicar nueva tarifa' }))) return;
+      if (aplicar && !(await confirmar(`Se cambiará a ${soles(tarifa)} la mensualidad de ${plural(n, 'servicio')} desde ${desde}.`, { titulo: 'Aplicar nueva tarifa' }))) return;
       await encolar({ tipo: 'GUARDAR_PLAN', plan: nombre, tarifa, fecha: desde ? desde + '-01' : '',
         datos: { codigo: $('#pCod').value.trim(), activo: $('#pAct').checked ? 'Sí' : 'No', aplicarServicios: aplicar } });
       cerrarModal();
@@ -1432,9 +1494,10 @@ async function vCola() {
     <button class="btn" id="btnSync">${ic('enviado')}Enviar ahora</button>
     <ul class="lista">${cola.map((o) => {
       const res = o.resultado || {}, cli = D.porId[o.idCliente] || {};
-      const nombres = { EDITAR_SERVICIO: 'Corregir servicio', GUARDAR_CONFIG: 'Datos del negocio', EDITAR_PPPOE: 'Editar PPPoE', CREAR_ORDEN: 'Orden / hoja de ruta', CERRAR_ITEM_ORDEN: 'Marcar en orden', ANULAR_ORDEN: 'Anular orden', ELIMINAR_ORDEN: 'Eliminar orden', ELIMINAR_MOVIMIENTO: 'Eliminar movimiento', PAUSA_VACACIONES: 'Pausa vacacional', TERMINAR_PAUSA: 'Fin de pausa', CAMBIAR_PLAN: 'Cambio de plan', NUEVO_SERVICIO: 'Nuevo servicio', AJUSTAR_CARGOS: 'Ajuste de cuenta', DEUDA_ANTERIOR: 'Deuda anterior', QUITAR_SERVICIO_DUPLICADO: 'Quitar servicio duplicado', CREAR_CONVENIO: 'Convenio / castigo', REVERTIR_CONVENIO: 'Revertir convenio', RENOVAR_ANIO: 'Renovar contrato', ALTA_CLIENTE: 'Nuevo cliente', EDITAR_CLIENTE: 'Editar cliente', ANULAR_PAGO: 'Anular recibo', CORTAR: 'Corte',
+      const nombres = { EDITAR_SERVICIO: 'Corregir servicio', GUARDAR_CONFIG: 'Datos del negocio', EDITAR_PPPOE: 'Editar PPPoE', CREAR_ORDEN: 'Orden / hoja de ruta', CERRAR_ITEM_ORDEN: 'Marcar en orden', ANULAR_ORDEN: 'Anular orden', ELIMINAR_ORDEN: 'Eliminar orden', ELIMINAR_MOVIMIENTO: 'Eliminar movimiento', PAUSA_VACACIONES: 'Pausa vacacional', TERMINAR_PAUSA: 'Fin de pausa', CAMBIAR_PLAN: 'Cambio de plan', NUEVO_SERVICIO: 'Nuevo servicio', AJUSTAR_CARGOS: 'Ajuste de cuenta', DEUDA_ANTERIOR: 'Deuda anterior', QUITAR_SERVICIO_DUPLICADO: 'Quitar servicio duplicado', CREAR_CONVENIO: 'Convenio / castigo', REVERTIR_CONVENIO: 'Revertir convenio', RENOVAR_ANIO: 'Renovar año', ALTA_CLIENTE: 'Nuevo cliente', EDITAR_CLIENTE: 'Editar cliente', ANULAR_PAGO: 'Anular recibo', CORTAR: 'Corte',
         SUSPENDER: 'Suspensión', BAJA: 'Baja', REACTIVAR: 'Reactivación', ASIGNAR_PPPOE: 'Asignar PPPoE', LIBERAR_PPPOE: 'Liberar PPPoE',
-        BLOQUEAR_PPPOE: 'Bloquear PPPoE', DESBLOQUEAR_PPPOE: 'Desbloquear PPPoE', AGREGAR_PPPOE: 'Agregar PPPoE', REGISTRAR_AVISO: 'Aviso WhatsApp' };
+        BLOQUEAR_PPPOE: 'Bloquear PPPoE', DESBLOQUEAR_PPPOE: 'Desbloquear PPPoE', AGREGAR_PPPOE: 'Agregar PPPoE', REGISTRAR_AVISO: 'Aviso WhatsApp',
+        GUARDAR_PLAN: 'Guardar plan', GUARDAR_LISTA: 'Guardar lista', NUEVO_CLIENTE: 'Nuevo cliente' };
       const detalle = o.tipo === 'ALTA_CLIENTE' ? ((o.datos || {}).cliente || {}).NOMBRES : o.tipo === 'ANULAR_PAGO' ? o.nroRecibo
         : /PPPOE/.test(o.tipo) ? o.codigoPPPoE : (cli.NOMBRES || o.idServ || '');
       const titulo = o.tipo === 'COBRO' ? `Cobro ${soles(o.monto)} · ${cli.NOMBRES || o.idCliente}` : `${nombres[o.tipo] || o.tipo} · ${detalle || ''}`;
@@ -1466,9 +1529,9 @@ async function bloqueTiempos() {
     const senal = m.red !== undefined && m.servidor !== undefined ? Math.max(0, m.red - m.servidor) : undefined;
     const det = [m.servidor !== undefined ? `servidor ${seg(m.servidor)}` : '', senal !== undefined ? `señal ${seg(senal)}` : '',
       m.token > 300 ? `inicio de sesión ${seg(m.token)}` : '', m.msCandado > 300 ? `esperó a otro celular ${seg(m.msCandado)}` : '',
-      m.msAbrir > 300 ? `abrir libro ${seg(m.msAbrir)}` : '', m.lote ? `${m.loteTablas} hojas en ${m.lote} pedido(s) ${seg(m.msLote)}` : '',
+      m.msAbrir > 300 ? `abrir libro ${seg(m.msAbrir)}` : '', m.lote ? `${m.loteTablas} hojas en ${plural(m.lote, 'pedido')} ${seg(m.msLote)}` : '',
       m.loteError ? `lectura en bloque no disponible (${m.loteError})` : '', m.lect ? `${m.lect} hojas leídas una por una ${seg(m.msLect)}` : '', m.msGuardar > 300 ? `guardar ${seg(m.msGuardar)}` : '',
-      m.kb !== undefined ? `${m.kb} KB` : '', m.n ? `${m.n} operación(es)` : ''].filter(Boolean).join(' · ');
+      m.kb !== undefined ? `${m.kb} KB` : '', m.n ? `${plural(m.n, 'operación')}` : ''].filter(Boolean).join(' · ');
     return `<li><div><b>${esc(MED_NOMBRE[m.accion] || m.accion)} · ${seg(m.total)}</b><small>${esc(new Date(m.hora).toLocaleTimeString('es-PE', { hour: '2-digit', minute: '2-digit' }))} · ${esc(det)}</small>
       ${m.error ? `<small class="error">${esc(m.error)}</small>` : ''}</div></li>`;
   }).join('');
@@ -1562,14 +1625,14 @@ async function vHoy() {
     const anulados = items.filter((x) => x.anulado);
     $('#cbRes').innerHTML = `<h3 class="solo-imprimir">${esc(D.config.Negocio || 'D@NDINET')} · ${esc(quienTxt())} ${esc(titulo())}</h3>
       <section class="hero"><span class="eyebrow">Total cobrado</span><span class="monto">${soles(total)}</span>
-        <span class="de">${recibos} recibo(s)${dias > 1 ? ` · ${dias} días con cobros · promedio ${soles(r2(total / dias))} por día` : ''}</span></section>
+        <span class="de">${plural(recibos, 'recibo')}${dias > 1 ? ` · ${dias} días con cobros · promedio ${soles(r2(total / dias))} por día` : ''}</span></section>
       ${esHoy() ? '' : `<p class="sub no-imprimir"><button class="mini" id="cbHoy2">${ic('reloj')}Volver a mis cobros de hoy</button></p>`}
       <div class="cb-tablas">
         ${tabla('Por método', porMet) || (Object.keys(porMet).length ? `<table class="resumen"><tbody>${Object.entries(porMet).map(([k, [n, v]]) => `<tr><td>${esc(k)} <small>(${n})</small></td><td>${soles(v)}</td></tr>`).join('')}</tbody></table>` : '')}
         ${f.quien === 'todos' ? tabla('Por cobrador', porUsu, nombreU) : ''}
         ${tabla('Por día', porDia, (k) => txtFecha(k))}
       </div>
-      ${anulados.length ? `<p class="sub">${anulados.length} recibo(s) anulado(s) por ${soles(r2(anulados.reduce((t, x) => t + x.monto, 0)))} (no suman al total).</p>` : ''}
+      ${anulados.length ? `<p class="sub">${plural(anulados.length, 'recibo anulado')} por ${soles(r2(anulados.reduce((t, x) => t + x.monto, 0)))} (no suman al total).</p>` : ''}
       <ul class="lista">${items.map((x) => `<li><a href="${x.id ? '#/recibo/' + esc(x.id) : '#/pago/' + encodeURIComponent(x.nro)}"><div><b>${esc(x.nro)}</b>
         <small>${esc(x.cliente)} · ${esc(x.metodo)}${f.desde !== f.hasta ? ' · ' + esc(txtFecha(x.dia)) : ''}${f.quien !== 'yo' ? ' · ' + esc(nombreU(x.usuario)) : ''}</small></div>
         <div class="der">${soles(x.monto)}${x.anulado ? `<span class="chip e-cortado">Anulado</span>` : x.estado !== 'ok' ? `<span class="chip e-porvencer">${ic('reloj')}Sin enviar</span>` : ''}</div></a></li>`).join('')
@@ -1594,6 +1657,17 @@ async function vHoy() {
 }
 
 // ---- A CORTAR (con filtros: zona, cuotas vencidas y orden) --------------------------
+/** Mes más antiguo con saldo vencido del cliente ("ENE 2024"), según los cargos del celular. */
+function deudaDesde(id) {
+  const hoy = hoyISO();
+  const per = D.cargos.filter((k) => k.ID_CLIENTE === id && Number(k.SALDO) > 0 && String(k.VENCE).slice(0, 10) < hoy)
+    .map((k) => String(k.PERIODO).slice(0, 10)).sort()[0];
+  return per ? txtPeriodo(per) : '';
+}
+/** Último recordatorio de WhatsApp enviado al cliente (cualquier campaña que tenga el celular). */
+const ultimoAvisoEnviado = (id) => (D.avisos || []).filter((a) => a.ID_CLIENTE === id && /ENVIAD/i.test(a.RESULTADO || ''))
+  .sort((a, b) => momento(b.FECHA) - momento(a.FECHA))[0];
+
 async function vACortar() {
   const todos = Object.values(D.resumen).filter((r) => /CORTAR/.test(r.ALERTA || ''));
   const zonas = [...new Set(todos.map((r) => r.ZONA).filter(Boolean))].sort();
@@ -1607,6 +1681,7 @@ async function vACortar() {
       <label>Orden<select id="fOrden">${opt('deuda-desc', 'Deuda: mayor a menor', f.orden)}${opt('deuda-asc', 'Deuda: menor a mayor', f.orden)}${opt('dias-desc', 'Atraso: mayor a menor', f.orden)}${opt('dias-asc', 'Atraso: menor a mayor', f.orden)}</select></label>
     </div>
     <p class="sub" id="cTotal"></p>
+    <div class="chips-zona" id="cZonas"></div>
     <button class="btn azul" id="btnRuta">${ic('mapa')}Generar hoja de ruta</button>
     <ul class="lista" id="cLista"></ul>`;
   let actual = [];
@@ -1615,7 +1690,7 @@ async function vACortar() {
       .map((x) => ({ idServ: x.ID_SERV, idCliente: r.ID_CLIENTE, snap: snapshotLocal(r.ID_CLIENTE, x.ID_SERV) })));
     if (!items.length) return aviso('No hay servicios activos para cortar con estos filtros.', 'error');
     if (items.length > 150) return aviso(`Son ${items.length} servicios: máximo 150 por hoja. Filtre por zona.`, 'error');
-    if (!(await confirmar(`${items.length} servicio(s) de ${actual.length} cliente(s)${f.zona ? ' · ' + f.zona : ''}.\nQueda PENDIENTE hasta marcar a cada cliente como cortado o no cortado.`,
+    if (!(await confirmar(`${plural(items.length, 'servicio')} de ${plural(actual.length, 'cliente')}${f.zona ? ' · ' + f.zona : ''}.\nQueda PENDIENTE hasta marcar a cada cliente como cortado o no cortado.`,
       { titulo: '¿Generar hoja de ruta de cortes?', si: 'Generar' }))) return;
     const op = { tipo: 'CREAR_ORDEN', datos: { tipo: 'RUTA_CORTE', items: items.map((x) => ({ idServ: x.idServ, idCliente: x.idCliente })) },
       vista: { tipo: 'RUTA_CORTE', datos: { zona: f.zona }, items } };
@@ -1632,11 +1707,20 @@ async function vACortar() {
       .sort((x, y) => (dir === 'asc' ? 1 : -1) * (valor(x) - valor(y)));
     actual = lista;
     const suma = lista.reduce((t, r) => t + Number(r.DEUDA_VENCIDA || 0), 0);
-    $('#cTotal').textContent = `${lista.length} cliente(s) · deuda vencida ${soles(suma)}`;
-    $('#cLista').innerHTML = lista.map((r) => `<li><a href="#/cliente/${esc(r.ID_CLIENTE)}"><div><b>${esc(r.NOMBRES)}</b>
+    $('#cTotal').textContent = `${plural(lista.length, 'cliente')} · deuda vencida ${soles(suma)}`;
+    // (1.36.0) resumen por zona (sin filtro): toque una zona para ver solo esa
+    const porZona = {};
+    if (!f.zona) lista.forEach((r) => { const z = r.ZONA || 'SIN ZONA'; (porZona[z] = porZona[z] || { n: 0, d: 0 }).n++; porZona[z].d += Number(r.DEUDA_VENCIDA) || 0; });
+    $('#cZonas').innerHTML = Object.entries(porZona).sort((a, b) => b[1].d - a[1].d).map(([z, x]) =>
+      z === 'SIN ZONA' ? `<span class="chip-zona"><b>Sin zona</b> ${x.n} · ${soles(x.d).replace('.00', '')}</span>`
+        : `<button class="chip-zona" data-zona="${esc(z)}"><b>${esc(z)}</b> ${x.n} · ${soles(x.d).replace('.00', '')}</button>`).join('');
+    $('#cZonas').querySelectorAll('[data-zona]').forEach((b) => { b.onclick = () => { $('#fZona').value = b.dataset.zona; pintar(); }; });
+    $('#cLista').innerHTML = lista.map((r) => { const av = ultimoAvisoEnviado(r.ID_CLIENTE), desde = deudaDesde(r.ID_CLIENTE);
+      return `<li><a href="#/cliente/${esc(r.ID_CLIENTE)}"><div><b>${esc(r.NOMBRES)}</b>
       <small>${esc(r.ID_CLIENTE)} · ${esc(r.ZONA)}${r.PPPOE ? ' · PPPoE ' + esc(r.PPPOE) : ''}</small>
-      <small>${Number(r.MESES_ADEUDA) || 0} cuota(s) vencida(s) · ${esc(txtMora(r.DIAS_ATRASO))} de atraso</small></div>
-      <div class="der"><b class="error">${soles(r.DEUDA_VENCIDA)}</b></div></a></li>`).join('') || '<li class="vacio">Nadie para cortar con estos filtros.</li>';
+      <small>${plural(Number(r.MESES_ADEUDA) || 0, 'cuota vencida')}${desde ? ' · debe desde ' + esc(desde) : ' · ' + esc(txtMora(r.DIAS_ATRASO)) + ' de atraso'}</small>
+      <small class="${av ? '' : 'tenue'}">${av ? 'Avisado el ' + esc(txtFecha(av.FECHA)) : 'Sin aviso por WhatsApp'}</small></div>
+      <div class="der"><b class="error">${soles(r.DEUDA_VENCIDA)}</b></div></a></li>`; }).join('') || '<li class="vacio">Nadie para cortar con estos filtros.</li>';
   };
   ['#fZona', '#fMeses', '#fOrden'].forEach((x) => { $(x).onchange = pintar; });
   pintar();
@@ -1807,7 +1891,7 @@ function vReactivar(idServ) {
     $('#pror').innerHTML = !(tarifa() > 0) ? '' : mesCobrado
       ? `<p class="aviso">La cuota de ${esc(txtPeriodo(fe))} ya existe (el corte fue este mismo mes): se mantiene como está.</p>`
       : `<div class="hero calculo"><span class="eyebrow">Primer mes · ${esc(txtPeriodo(fe))} (${calc.diasMes} días)</span>
-        <table class="periodos"><tbody><tr><td>${dia === 1 ? 'Mes completo' : calc.restantes + ' día(s) desde el ' + esc(txtFecha(fe))}</td><td>${soles(calc.conNueva)}</td></tr></tbody></table>
+        <table class="periodos"><tbody><tr><td>${dia === 1 ? 'Mes completo' : plural(calc.restantes, 'día') + ' desde el ' + esc(txtFecha(fe))}</td><td>${soles(calc.conNueva)}</td></tr></tbody></table>
         <p class="sub">Desde el mes siguiente: ${soles(tarifa())} al mes.</p></div>`;
     $('#manual').closest('label').hidden = mesCobrado;
     if (!$('#manual').checked) $('#primer').value = calc.conNueva.toFixed(2);
@@ -1914,7 +1998,7 @@ function elegirPPPoE({ actual = '', permitir = [], titulo = 'Elegir PPPoE', para
         `<button class="mini ${v === filtro ? 'sel' : ''}" data-f="${v}" aria-pressed="${v === filtro}">${t}</button>`).join('');
       const lista = D.pppoe.filter((p) => (filtro === 'Todos' || elegible(p)) && coincidePPPoE(p, q, hist))
         .sort((x, y) => (q && String(y.CODIGO).toLowerCase() === q) - (q && String(x.CODIGO).toLowerCase() === q) || elegible(y) - elegible(x));
-      $('#epT').textContent = lista.length > 40 ? `${lista.length} códigos · mostrando 40. Escriba para afinar.` : `${lista.length} código(s)`;
+      $('#epT').textContent = lista.length > 40 ? `${lista.length} códigos · mostrando 40. Escriba para afinar.` : `${plural(lista.length, 'código')}`;
       $('#epL').innerHTML = lista.slice(0, 40).map((p) => {
         const sirve = elegible(p), ant = (hist[p.CODIGO] || []).find((h) => h.F_HASTA);
         return `<li><button type="button" class="ep-item ${sirve ? '' : 'apagado'} ${String(p.CODIGO) === String(actual) ? 'sel' : ''}" data-c="${esc(p.CODIGO)}" ${sirve ? '' : 'disabled'}>
@@ -2005,6 +2089,7 @@ async function vPerfil() {
       { href: '#/guia', icono: 'info', t: 'Cómo funciona', sub: 'Colores, íconos y señal', color: 'azul' },
       { href: '#/mapa', icono: 'mapa', t: 'Mapa general', sub: 'Clientes y órdenes', color: 'cian' },
       PERFIL.rol === 'ADMIN' ? { href: '#/sistema', icono: 'check', t: 'Estado del sistema', sub: 'Tareas automáticas y respaldos', color: 'verde' } : null,
+      PERFIL.rol === 'ADMIN' ? { href: '#/renovar', icono: 'calendario', t: 'Renovar año', sub: 'Cuotas del año siguiente', color: 'ambar' } : null,
     ], 'dos')}</section>`;
 }
 
@@ -2041,6 +2126,58 @@ async function vSistema() {
   }
 }
 
+// ---- RENOVAR AÑO (1.36.0): las cuotas llegan hasta diciembre; el dueño decide a quién renovar -------
+/** Año que toca revisar: en diciembre el siguiente; el resto del año, el actual (por si quedó alguno). */
+const anioRenovar = () => { const h = hoyISO(); return Number(h.slice(0, 4)) + (h.slice(5, 7) === '12' ? 1 : 0); };
+/** Inicio muestra la tarjeta en diciembre, salvo que la última consulta diga que no falta nadie. */
+async function faltaRenovarInicio() {
+  if (PERFIL.rol !== 'ADMIN' || hoyISO().slice(5, 7) !== '12') return 0;
+  const g = await kvGet('renovacion_' + anioRenovar());
+  return g && Array.isArray(g.clientes) ? g.clientes.length : -1;   // -1 = aún no se revisó
+}
+
+function vRenovar() {
+  const anio = anioRenovar();
+  const pintar = async (a) => {
+    $('#rnRes').innerHTML = `<p class="aviso">${ic('sync', 'girando')}<span>Consultando al servidor…</span></p>`;
+    if (!navigator.onLine) { $('#rnRes').innerHTML = '<p class="aviso">Necesita señal: el servidor revisa qué clientes no tienen cuotas del año.</p>'; return; }
+    let r;
+    try { r = await llamar('renovacion', { anio: a }); } catch (e) { $('#rnRes').innerHTML = `<p class="aviso error">${esc(e.message)}</p>`; return; }
+    await kvSet('renovacion_' + a, r);
+    const lista = r.clientes || [], alDia = lista.filter((x) => !(x.deuda > 0.004)), conDeuda = lista.filter((x) => x.deuda > 0.004);
+    const nServ = (l) => l.reduce((s, x) => s + x.servicios, 0);
+    $('#rnRes').innerHTML = !lista.length
+      ? `<p class="aviso">${ic('check')}<span>Todos los servicios activos ya tienen sus cuotas de ${a}.</span></p>`
+      : `<section class="cifras"><div><span>Al día</span><b>${plural(alDia.length, 'cliente')}</b></div>
+          <div class="peligro"><span>Con deuda</span><b>${plural(conDeuda.length, 'cliente')}</b></div>
+          <div class="ancho"><span>Servicios sin cuotas de ${a}</span><b>${nServ(lista)}</b></div></section>
+        <div class="acciones col">
+          ${alDia.length ? `<button class="btn verde" id="rnAlDia">${ic('check')}Renovar solo a los que están al día (${alDia.length})</button>` : ''}
+          <button class="btn" id="rnTodos">${ic('calendario')}Renovar a todos, también con deuda (${lista.length})</button>
+        </div>
+        ${conDeuda.length ? seccion('rnDeuda', 'Clientes con deuda sin renovar', `<ul class="lista">${conDeuda.sort((x, y) => y.deuda - x.deuda).map((x) => `<li><a href="#/cliente/${esc(x.id)}">
+          <div><b>${esc(x.nombre || x.id)}</b><small>${esc(x.id)}${x.zona ? ' · ' + esc(x.zona) : ''} · ${plural(x.servicios, 'servicio')}</small></div>
+          <div class="der"><b class="rojo">${soles(x.deuda)}</b></div></a></li>`).join('')}</ul>`, conDeuda.length) : ''}`;
+    const enviar = async (solo) => {
+      const n = solo ? alDia.length : lista.length;
+      if (!(await confirmar(`Se generarán las cuotas de ENE a DIC ${a} para ${plural(n, 'cliente')}${solo ? ' que no tienen deuda vencida' : ', incluidos los que tienen deuda'}. Los clientes cortados o de baja no se tocan.`,
+        { titulo: `¿Renovar ${a}?`, si: 'Renovar' }))) return;
+      await encolar({ tipo: 'RENOVAR_ANIO', datos: { anio: a, soloSinDeuda: solo } });
+      await kvSet('renovacion_' + a, null);
+      aviso(navigator.onLine ? 'Renovación enviada. Vuelva a esta pantalla en un momento para ver quién falta.' : 'Guardada: se enviará al volver la señal.');
+    };
+    if ($('#rnAlDia')) $('#rnAlDia').onclick = () => enviar(true);
+    if ($('#rnTodos')) $('#rnTodos').onclick = () => enviar(false);
+  };
+  const anios = [anio - 1, anio, anio + 1].filter((a) => a >= Number(hoyISO().slice(0, 4)));
+  vista().innerHTML = `<section class="form"><a class="volver" href="#/perfil">${ic('atras')}Perfil</a>
+    <h2 class="tit-ic">Renovar año ${ayuda('Renovar año', 'Las cuotas mensuales se generan hasta diciembre. Al renovar se crean las de ENE a DIC del año elegido.\n\nUsted decide: solo a los clientes al día o a todos (los que tienen deuda siguen acumulando cuotas).\n\nNo se duplica nada: un servicio que ya tiene sus cuotas no cambia. Los cortados y de baja no se renuevan.\n\nEn la ficha, el botón "Contrato" renueva a un solo cliente.')}</h2>
+    <label>Año <select id="rnAnio">${anios.map((a) => `<option ${a === anio ? 'selected' : ''}>${a}</option>`).join('')}</select></label>
+    <div id="rnRes"></div></section>`;
+  $('#rnAnio').onchange = () => pintar(Number($('#rnAnio').value));
+  pintar(anio);
+}
+
 
 // ---- RECORDATORIO MASIVO POR WHATSAPP (envío guiado, uno por uno) + REPORTE --------------------
 // No se automatiza WhatsApp: la app abre el chat con el mensaje escrito y el técnico toca "Enviar".
@@ -2072,7 +2209,8 @@ const AV_MARCAS = ['QUITAR_NO_ENVIAR', 'NUMERO_PENDIENTE', 'NUMERO_REVISADO'];  
 const AYUDA_MASIVO = 'Cómo se usa:\n1. Toque "Abrir WhatsApp": se abre el chat del cliente con el mensaje ya escrito.\n2. En WhatsApp toque ENVIAR y vuelva a la app.\n3. Toque "Sí, lo envié". La app pasa sola al siguiente cliente.\n\n' +
   'El mensaje cambia según el cliente: al día, con deuda, para corte o cortado (los mismos de la ficha).\n\n' +
   'Si la app se cierra mientras está en WhatsApp, al abrirla vuelve a ese mismo cliente: no se pierde ni se cuenta dos veces.\n\n' +
-  'Lo saltado queda en el Reporte: desde ahí puede enviarlo, marcarlo o corregir el número.\n\n' +
+  'Al saltar, la app pregunta el motivo. Lo saltado vuelve a aparecer al final hasta resolverlo (enviado, sin WhatsApp confirmado o no desea mensajes).\n\n' +
+  'Si trabajan dos personas a la vez, cada celular revisa lo que marcó el otro antes de mostrar a un cliente.\n\n' +
   'Para que WhatsApp no bloquee su número: uno por uno y a mano, con un límite por día (recomendado 30–40). Si alguien pide no recibir mensajes, márquelo.';
 const SALUDOS = ['Hola', 'Buen día', 'Saludos', 'Hola, buen día', 'Estimado(a)'];
 /** Cambia el saludo inicial según el cliente (mensajes no idénticos), si la plantilla empieza con "Hola". */
@@ -2098,7 +2236,7 @@ const diaLima = (v) => {
 function ultimaMarca(resultados) {
   const ult = {};
   (D.avisos || []).filter((a) => resultados.includes(a.RESULTADO))
-    .sort((a, b) => String(a.FECHA).localeCompare(String(b.FECHA))).forEach((a) => { ult[a.ID_CLIENTE] = a; });
+    .sort((a, b) => momento(a.FECHA) - momento(b.FECHA)).forEach((a) => { ult[a.ID_CLIENTE] = a; });
   return ult;
 }
 /** Clientes que no quieren mensajes (la última marca de cada uno manda). */
@@ -2115,7 +2253,7 @@ function numerosPendientes() {
 function resultadosCampana(camp) {
   const r = {};
   (D.avisos || []).filter((a) => a.CAMPANA === camp && !AV_MARCAS.includes(a.RESULTADO))
-    .sort((a, b) => String(a.FECHA).localeCompare(String(b.FECHA))).forEach((a) => { r[a.ID_CLIENTE] = a; });
+    .sort((a, b) => momento(a.FECHA) - momento(b.FECHA)).forEach((a) => { r[a.ID_CLIENTE] = a; });
   return r;
 }
 /** Un cliente para el aviso del mes ym (o null si no tiene nada por pagar). */
@@ -2153,6 +2291,25 @@ function abrirWhatsApp(telefono, mensaje) {
   else window.open(web, '_blank', 'noopener');
   return true;
 }
+
+/**
+ * (1.37.0) Trae del servidor las marcas del masivo de TODOS (sin descargar todo). Antes, dos personas avisando a la
+ * vez solo se enteraban de lo del otro al sincronizar (cada 3 min) y el mismo cliente aparecía en los dos celulares.
+ * Lo que este celular marcó y aún no llega se vuelve a poner encima. Devuelve true si trajo datos.
+ */
+let ultRefrescoAvisos = 0;
+async function refrescarAvisos(espera = 8000) {
+  if (!navigator.onLine) return false;
+  try {
+    const p = await Promise.race([llamar('avisosCampana', {}), new Promise((_, no) => setTimeout(() => no(new Error('tiempo')), espera))]);
+    if (!p || !p.cols) return false;
+    ponerAvisos(p);
+    aplicarPendientes((await colaTodos()).filter((o) => o.tipo === 'REGISTRAR_AVISO' && o.estadoLocal !== 'rechazado'));
+    ultRefrescoAvisos = Date.now();
+    return true;
+  } catch (e) { return false; }     // servidor anterior o sin señal: queda lo de la última sincronización
+}
+let RELOJ_AVISOS = null;
 
 /** Marca un resultado de aviso (desde la tarjeta o el reporte). */
 const marcarAviso = (id, resultado, datos = {}, motivo = '', idSolicitud) => encolar({ idSolicitud, tipo: 'REGISTRAR_AVISO', idCliente: id, usuarioLocal: PERFIL.email,
@@ -2211,10 +2368,13 @@ async function vAvisos(arg) {
     (!a.USUARIO || a.USUARIO === yo)).map((a) => a.ID_SOLICITUD || a.ID_AVISO)).size;
   const zonas = [...new Set(cand.map((x) => x.c.ZONA).filter(Boolean))].sort();
   if (f.zona && !zonas.includes(f.zona)) f.zona = '';   // zona guardada que ya no existe: dejaba la lista vacía
-  // por avisar: sin resultado en la campaña; con "incluir saltados", los saltados van al final
+  // por avisar: sin resultado en la campaña y, al final, los SALTADOS (1.37.0: siempre vuelven hasta resolverse:
+  // enviado, sin WhatsApp confirmado o no desea mensajes); los saltados hace más tiempo van primero
   const pendientes = () => { const h = resultadosCampana(camp), ok = (x) => f.tipos[x.tipo] && (!f.zona || x.c.ZONA === f.zona);
     const sin = cand.filter((x) => !h[x.c.ID_CLIENTE] && ok(x));
-    return f.saltados ? sin.concat(cand.filter((x) => h[x.c.ID_CLIENTE] && h[x.c.ID_CLIENTE].RESULTADO === 'OMITIDO' && ok(x))) : sin; };
+    const salt = cand.filter((x) => h[x.c.ID_CLIENTE] && h[x.c.ID_CLIENTE].RESULTADO === 'OMITIDO' && ok(x))
+      .sort((a, b) => momento(h[a.c.ID_CLIENTE].FECHA) - momento(h[b.c.ID_CLIENTE].FECHA));
+    return sin.concat(salt); };
   /** Avance de toda la campaña (no depende de los filtros ni de la sesión: sale de lo registrado). */
   const avance = () => { const h = resultadosCampana(camp), conCel = cand.filter((x) => x.tels.length);
     const at = conCel.filter((x) => h[x.c.ID_CLIENTE]).length, env = conCel.filter((x) => h[x.c.ID_CLIENTE] && h[x.c.ID_CLIENTE].RESULTADO === 'ENVIADO').length;
@@ -2235,23 +2395,27 @@ async function vAvisos(arg) {
   const filtros = `<div class="chips-mapa" role="group" aria-label="A quiénes">${Object.entries(AV_TIPOS).map(([k, [t, col, icn]]) =>
       `<button type="button" class="chip-mapa c-${col} ${f.tipos[k] ? 'sel' : ''}" data-tipo="${k}" aria-pressed="${!!f.tipos[k]}"><span class="mk mk-${col}">${ic(icn)}</span>${t}</button>`).join('')}</div>
     <label>Campaña<select id="avCamp">${abiertas.map((k, j) => `<option value="${k}" ${k === camp ? 'selected' : ''}>${esc(mesTxt(k))}${j ? ' (anterior)' : ''}</option>`).join('')}</select></label>
-    <label class="check"><input type="checkbox" id="avSalt" ${f.saltados ? 'checked' : ''}> Volver a mostrar los saltados (al final)</label>
     <div class="av-fila2"><label>Zona<select id="avZona"><option value="">Todas</option>${zonas.map((z) => `<option ${z === f.zona ? 'selected' : ''}>${esc(z)}</option>`).join('')}</select></label>
       <label>Límite por día<input id="avLim" type="number" min="5" max="80" step="5" value="${Number(f.limite) || 40}" inputmode="numeric"></label></div>
-    ${sinCel ? `<p class="sub">${sinCel} cliente(s) sin celular válido no aparecen: corríjalos en su ficha.</p>` : ''}`;
-  vista().innerHTML = `<section class="form"><div class="av-titulo"><h2 class="tit-ic">${ic('chat')}Recordatorio masivo ${ayuda('Cómo se usa', AYUDA_MASIVO)}</h2>
+    ${sinCel ? `<p class="sub">${plural(sinCel, 'cliente')} sin celular válido no aparecen: corríjalos en su ficha.</p>` : ''}`;
+  vista().innerHTML = `<section class="masivo"><div class="av-titulo"><h2 class="tit-ic">${ic('chat')}Recordatorio masivo ${ayuda('Cómo se usa', AYUDA_MASIVO)}</h2>
       <a class="mini" href="#/avisos/reporte">${ic('lista')}Reporte</a></div>
     ${!D.config.Yape && !D.config.BCP && !D.config.BN ? `<p class="aviso error">${ic('alerta')}<span>Faltan las cuentas de cobro. <a href="#/negocio/cobro">Completarlas</a>.</span></p>` : ''}
-    <div id="avCaja"></div>
-    ${seccion('avFiltros', 'A quiénes y límite', filtros)}
-    <a class="enlace-ic" href="#/negocio/mensajes">${ic('editar')}Cambiar el texto de los mensajes</a></section>`;
+    <div id="avResumen"></div>
+    <div class="av-grid">
+      <div class="av-principal"><div id="avCaja"></div></div>
+      <aside class="av-lateral">
+        <div id="avSig"></div>
+        ${seccion('avFiltros', 'A quiénes y límite', filtros)}
+        <a class="enlace-ic" href="#/negocio/mensajes">${ic('editar')}Cambiar el texto de los mensajes</a>
+      </aside>
+    </div></section>`;
   prepararSecciones(vista());
   const guardarF = () => kvSet('avisosFiltro', f);
   vista().querySelectorAll('[data-tipo]').forEach((b) => { b.onclick = () => { f.tipos[b.dataset.tipo] = !f.tipos[b.dataset.tipo];
     b.classList.toggle('sel', f.tipos[b.dataset.tipo]); b.setAttribute('aria-pressed', f.tipos[b.dataset.tipo]); guardarF(); pintar(); }; });
   $('#avZona').onchange = () => { f.zona = $('#avZona').value; guardarF(); pintar(); };
   $('#avCamp').onchange = async () => { f.camp = $('#avCamp').value; await guardarF(); await kvSet('avisoAbierto', null); vAvisos(); };
-  $('#avSalt').onchange = () => { f.saltados = $('#avSalt').checked; guardarF(); pintar(); };
   guardarF();
   $('#avLim').onchange = () => { f.limite = Math.min(80, Math.max(5, Number($('#avLim').value) || 40)); $('#avLim').value = f.limite; guardarF(); pintar(); };
   function pintar() {
@@ -2263,25 +2427,31 @@ async function vAvisos(arg) {
     if ((abierto || forzado) && actual && !lista.some((x) => x.c.ID_CLIENTE === actual)) { const y = itemDe(actual); if (y) lista.unshift(y); }
     const env = enviadosHoy(), lim = Number(f.limite) || 40, tope = env >= lim;
     const av = avance();
-    const cab = `<div class="av-avance"><span>Campaña <b>${esc(mesTxt(ym))}</b></span><span>Atendidos <b>${av.atendidos}</b> de ${av.total} · enviados <b>${av.enviados}</b></span></div>
-      <div class="av-progreso"><span><b>${lista.length}</b> por avisar${f.zona ? ' en ' + esc(f.zona) : ''}</span><span class="${tope ? 'error' : ''}">Hoy <b>${env}</b>/${lim}</span></div>
-      <div class="barra"><i class="${tope ? 'peligro' : ''}" style="width:${Math.min(100, Math.round(env / lim * 100))}%"></i></div>`;
-    if (!lista.length) { caja.innerHTML = cab + `<div class="tarjeta-form centro"><span class="mk mk-verde grande">${ic('check')}</span><p><b>No queda nadie por avisar</b> con estos filtros.</p>
-      <a class="btn secundario" href="#/avisos/reporte">${ic('lista')}Ver saltados y pendientes</a></div>`; return; }
+    const hRes = resultadosCampana(camp), nSalt = lista.filter((y) => hRes[y.c.ID_CLIENTE] && hRes[y.c.ID_CLIENTE].RESULTADO === 'OMITIDO').length;
+    $('#avResumen').innerHTML = `<div class="av-cifras">
+        <div><span>Campaña</span><b>${esc(mesTxt(ym))}</b><small>${f.zona ? esc(f.zona) : 'todas las zonas'}</small></div>
+        <div><span>Por avisar</span><b>${lista.length}</b><small>${nSalt ? plural(nSalt, 'saltado') + ' al final' : 'sin saltados'}</small></div>
+        <div><span>Atendidos</span><b>${av.atendidos}<small> de ${av.total}</small></b><small>${plural(av.enviados, 'enviado')}</small></div>
+        <div class="${tope ? 'peligro' : ''}"><span>Hoy (límite ${lim})</span><b>${env}</b><div class="barra"><i class="${tope ? 'peligro' : ''}" style="width:${Math.min(100, Math.round(env / lim * 100))}%"></i></div></div>
+      </div>`;
+    const cab = '';
+    if (!lista.length) { $('#avSig').innerHTML = ''; caja.innerHTML = `<div class="tarjeta-form centro"><span class="mk mk-verde grande">${ic('check')}</span><p><b>No queda nadie por avisar</b> con estos filtros.</p>
+      <a class="btn secundario" href="#/avisos/reporte">${ic('lista')}Ver el reporte</a></div>`; return; }
     let i = lista.findIndex((x) => x.c.ID_CLIENTE === actual);
     if (i < 0) i = 0;
     const x = lista[i], c = x.c, [tTxt, tCol, tIc] = AV_TIPOS[x.tipo];
     actual = c.ID_CLIENTE;
     const tels = otroTel && !x.tels.includes(otroTel) ? x.tels.concat([otroTel]) : x.tels;
     if (!tels.includes(tel)) tel = tels[0] || '';
-    const ant = forzado === c.ID_CLIENTE ? resultadosCampana(camp)[c.ID_CLIENTE] : null;
+    const prev = resultadosCampana(camp)[c.ID_CLIENTE];
+    const ant = forzado === c.ID_CLIENTE || (prev && prev.RESULTADO === 'OMITIDO') ? prev : null;
     const msg = variarSaludo(mensajeAviso(c.ID_CLIENTE, { ym, monto: x.monto }, x.tipo), Number(String(c.ID_CLIENTE).replace(/\D/g, '')) || i);
     const pendNum = numerosPendientes()[c.ID_CLIENTE];
     caja.innerHTML = cab + `<div class="tarjeta-form av-tarjeta">
         <div class="av-cab"><span class="mk mk-${tCol}">${ic(tIc)}</span>
           <div><b>${esc(c.NOMBRES)}</b><small>${esc(c.ZONA || 'sin zona')} · <span class="chip c-${tCol}">${tTxt}</span></small>
-          <small>${esc(x.det.servicio)} · <b>${soles(x.monto)}</b>${x.det.lineas > 1 ? ` · ${x.det.lineas} mes(es)` : ''}</small></div></div>
-        ${ant ? `<p class="globo">${ic('info')}<span>Ya tenía "${esc({ ENVIADO: 'Enviado', SIN_WHATSAPP: 'Sin WhatsApp', OMITIDO: 'Saltado' }[ant.RESULTADO] || ant.RESULTADO)}"${ant.FECHA ? ' el ' + esc(txtFecha(diaLima(ant.FECHA))) : ''}.</span></p>` : ''}
+          <small>${esc(x.det.servicio)} · <b>${soles(x.monto)}</b>${x.det.lineas > 1 ? ` · ${plural(x.det.lineas, 'mes')}` : ''}</small></div></div>
+        ${ant ? `<p class="globo">${ic('info')}<span>${ant.RESULTADO === 'OMITIDO' ? 'Saltado' : 'Ya tenía "' + esc({ ENVIADO: 'Enviado', SIN_WHATSAPP: 'Sin WhatsApp' }[ant.RESULTADO] || ant.RESULTADO) + '"'}${ant.FECHA ? ' el ' + esc(txtFecha(diaLima(ant.FECHA))) : ''}${ant.USUARIO ? ' por ' + esc(String(ant.USUARIO).replace(/@.*/, '')) : ''}${ant.OBS ? ': ' + esc(ant.OBS) : ''}.${ant.RESULTADO === 'OMITIDO' ? ' Vuelve a aparecer hasta resolverlo.' : ''}</span></p>` : ''}
         ${pendNum ? `<p class="globo">${ic('celular')}<span>Número pendiente de corregir${pendNum.OBS ? ': ' + esc(pendNum.OBS) : ''}.</span></p>` : ''}
         <div class="av-tels" role="group" aria-label="Celular">${tels.map((t) => `<button type="button" class="mini ${t === tel ? 'sel' : ''}" data-tel="${t}" aria-pressed="${t === tel}" ${abierto ? 'disabled' : ''}>${ic('celular')}${t}${t === otroTel ? ' (otro)' : ''}</button>`).join('')}
           <button type="button" class="mini icono" id="avNum" aria-label="Cambiar o corregir el número" ${abierto ? 'disabled' : ''}>${ic('editar')}</button></div>
@@ -2290,14 +2460,21 @@ async function vAvisos(arg) {
         ${verMsg ? `<p class="mensaje av-texto">${esc(msg)}</p>` : ''}
         ${abierto ? `<p class="av-paso"><span>2</span>${volvio ? 'Volvió de WhatsApp. ' : ''}¿Se envió?</p>
             <button class="btn grande verde" data-res="ENVIADO">${ic('check')}Sí, lo envié</button>
-            <div class="av-dos"><button class="btn" data-res="SIN_WHATSAPP">${ic('alerta')}Sin WhatsApp</button>
+            <div class="av-dos"><button class="btn" id="avSinWsp">${ic('alerta')}Sin WhatsApp</button>
               <button class="btn" id="avOtra">${ic('chat')}Abrir otra vez</button></div>`
           : tope ? `<p class="aviso error">${ic('alerta')}<span>Llegó al límite de hoy. Siga mañana (o súbalo con cuidado en "A quiénes y límite").</span></p>`
           : `<p class="av-paso"><span>1</span>Abra WhatsApp y toque <b>ENVIAR</b></p>
             <button class="btn grande verde" id="avAbrir">${ic('chat')}Abrir WhatsApp</button>`}
         <div class="av-nav"><button class="mini" id="avAnt" ${i && !abierto ? '' : 'disabled'}>${ic('atras')}Anterior</button>
           <button class="mini" id="avMas">${ic('puntos')}Más</button>
-          <button class="mini" data-res="OMITIDO">Saltar${ic('flecha')}</button></div></div>`;
+          <button class="mini" id="avSaltar">Saltar${ic('flecha')}</button></div></div>`;
+    // siguientes en la fila (toque uno para atenderlo ahora)
+    const sig = lista.slice(i + 1, i + 7);
+    $('#avSig').innerHTML = sig.length ? `<div class="tarjeta-form av-siguientes"><h3>Siguientes <span class="cuenta">${lista.length - i - 1}</span></h3>
+      <ul class="lista compacta">${sig.map((y) => { const [t2, c2] = AV_TIPOS[y.tipo], sal = hRes[y.c.ID_CLIENTE] && hRes[y.c.ID_CLIENTE].RESULTADO === 'OMITIDO';
+        return `<li><button type="button" class="av-sig" data-ir="${esc(y.c.ID_CLIENTE)}" ${abierto ? 'disabled' : ''}><span class="mk mk-${c2}"></span>
+          <span><b>${esc(y.c.NOMBRES)}</b><small>${esc(y.c.ZONA || 'sin zona')} · ${t2}${sal ? ' · saltado' : ''}</small></span><b class="der">${soles(y.monto)}</b></button></li>`; }).join('')}</ul></div>` : '';
+    $('#avSig').querySelectorAll('[data-ir]').forEach((b) => { b.onclick = () => { forzado = null; otroTel = ''; tel = ''; actual = b.dataset.ir; pintar(); window.scrollTo({ top: 0, behavior: 'smooth' }); }; });
     caja.querySelectorAll('[data-tel]').forEach((b) => { b.onclick = () => { tel = b.dataset.tel; pintar(); }; });
     const abrir = () => {
       if (/https?:\/\//i.test(msg)) aviso('El mensaje tiene un enlace: WhatsApp revisa más los mensajes con enlaces.', 'error');
@@ -2321,6 +2498,33 @@ async function vAvisos(arg) {
       } },
       { t: 'Corregir el número del cliente', icono: 'editar', fn: async () => { if (await corregirNumero(c.ID_CLIENTE)) { cand = candidatosAviso(ym); pintar(); } } },
     ]);
+    const corregirAqui = async () => { if (await corregirNumero(c.ID_CLIENTE)) { cand = candidatosAviso(ym); abierto = false; await kvSet('avisoAbierto', null); tel = ''; pintar(); } };
+    const otroNumero = async () => {
+      const n = String((await pedirTexto('Celular de 9 dígitos (familiar, quien paga…). No se guarda en la ficha.',
+        { titulo: 'Enviar a otro número', valor: otroTel, si: 'Usar este número' })) || '').replace(/\D/g, '').slice(-9);
+      if (!n) return;
+      if (!/^9\d{8}$/.test(n)) return aviso('Celular: 9 dígitos que empiecen con 9.', 'error');
+      otroTel = n; tel = n; abierto = false; await kvSet('avisoAbierto', null); pintar();
+    };
+    // (1.37.0) "Sin WhatsApp": antes se anotaba directo; ahora pregunta (puede ser el número equivocado)
+    if ($('#avSinWsp')) $('#avSinWsp').onclick = () => menuOpciones('Sin WhatsApp · ' + c.NOMBRES, [
+      ...tels.filter((t) => t !== tel).map((t) => ({ t: 'Probar con el otro celular ' + t, icono: 'celular', fn: async () => { tel = t; abierto = false; await kvSet('avisoAbierto', null); pintar(); } })),
+      { t: 'Corregir el número del cliente', icono: 'editar', fn: corregirAqui },
+      { t: 'Enviar a otro número (solo esta vez)', icono: 'chat', fn: otroNumero },
+      { t: 'Confirmar: no tiene WhatsApp', icono: 'alerta', clase: 'rojo', fn: () => registrar('SIN_WHATSAPP', 'Sin WhatsApp confirmado' + (tel ? ' (' + tel + ')' : '')) },
+      { t: 'Saltar por ahora (vuelve a aparecer)', icono: 'reloj', fn: () => registrar('OMITIDO', 'Sin WhatsApp: revisar el número') },
+    ]);
+    // (1.37.0) "Saltar" pide el motivo: lo saltado vuelve al final hasta resolverlo
+    $('#avSaltar').onclick = () => menuOpciones('¿Por qué lo salta?', [
+      { t: 'Lo dejo para después', icono: 'reloj', fn: () => registrar('OMITIDO', 'Para después') },
+      { t: 'No tiene WhatsApp', icono: 'alerta', fn: () => registrar('SIN_WHATSAPP', 'Sin WhatsApp (al saltar)' + (tel ? ' (' + tel + ')' : '')) },
+      { t: 'El número está mal: corregirlo', icono: 'editar', fn: corregirAqui },
+      { t: 'No desea mensajes', icono: 'cerrar', fn: () => registrar('NO_ENVIAR') },
+      { t: 'Otro motivo (escribir)', icono: 'chat', fn: async () => {
+        const m = String((await pedirTexto('Ej.: viajó, ya pagó en efectivo, el número es de otra persona.', { titulo: '¿Por qué se salta?', si: 'Saltar' })) || '').trim();
+        if (m) registrar('OMITIDO', m.slice(0, 120));
+      } },
+    ]);
     $('#avMas').onclick = () => menuOpciones(c.NOMBRES, [
       { t: 'Ver la ficha del cliente', icono: 'usuario', href: '#/cliente/' + c.ID_CLIENTE },
       { t: 'No desea mensajes', icono: 'cerrar', fn: () => registrar('NO_ENVIAR') },
@@ -2328,7 +2532,7 @@ async function vAvisos(arg) {
     if ($('#avAbrir')) $('#avAbrir').onclick = abrir;
     if ($('#avOtra')) $('#avOtra').onclick = abrir;
     if ($('#avAnt')) $('#avAnt').onclick = () => { forzado = null; otroTel = ''; actual = lista[Math.max(0, i - 1)].c.ID_CLIENTE; tel = ''; pintar(); };
-    async function registrar(res) {
+    async function registrar(res, nota = '') {
       if (ocupado) return;                              // un doble toque no registra dos veces
       if (res === 'NO_ENVIAR' && !(await confirmar(`${c.NOMBRES} no recibirá más recordatorios por WhatsApp (se puede quitar la marca en el reporte).`, { titulo: '¿No desea mensajes?', si: 'Marcar' }))) return;
       ocupado = true;
@@ -2337,20 +2541,38 @@ async function vAvisos(arg) {
       const sig = fueForzado ? null : lista[i + 1] ? lista[i + 1].c.ID_CLIENTE : null;
       try {
         await marcarAviso(c.ID_CLIENTE, res, { tipo: x.tipo, campana: camp, telefono: tel, monto: x.monto },
-          [res === 'OMITIDO' && abierto ? 'Abrió WhatsApp y lo saltó' : '', fueForzado ? 'Desde el reporte' : '', tel === otroTel ? 'A otro número' : ''].filter(Boolean).join(' · '),
+          [nota, res === 'OMITIDO' && abierto ? 'Abrió WhatsApp y lo saltó' : '', fueForzado ? 'Desde el reporte' : '', tel === otroTel && otroTel ? 'A otro número' : ''].filter(Boolean).join(' · '),
           fueForzado ? marcaReenvio : undefined);
         await kvSet('avisoAbierto', null);
         if (fueForzado) { forzado = null; marcaReenvio = crypto.randomUUID(); if (location.hash !== '#/avisos') history.replaceState(null, '', '#/avisos'); }
         abierto = false; volvio = false; tel = ''; otroTel = ''; verMsg = false; actual = sig;
         if (res === 'ENVIADO') aviso(`Anotado: ${c.NOMBRES}. Sigue el próximo.`);
-        if (res === 'OMITIDO') aviso('Saltado: queda en el Reporte para enviarlo después.');
+        if (res === 'OMITIDO') aviso('Saltado: volverá a aparecer al final de la lista.');
+        if (res === 'SIN_WHATSAPP') aviso('Anotado: no tiene WhatsApp. Ya no aparece en esta campaña.');
       } catch (e) { aviso('No se pudo anotar: ' + e.message, 'error'); }
       ocupado = false; pintar();
     }
     caja.querySelectorAll('[data-res]').forEach((b) => { b.onclick = () => registrar(b.dataset.res); });
+    // (1.37.0) ¿otro técnico ya lo atendió? (refresco liviano, como mucho cada 15 s). Si sí, se pasa al siguiente.
+    if (!abierto && !forzado && Date.now() - ultRefrescoAvisos > 15000) {
+      const idVisto = c.ID_CLIENTE;
+      refrescarAvisos(6000).then((ok) => {
+        if (!ok || abierto || ocupado || actual !== idVisto || RUTA !== 'avisos') return;
+        const ya = resultadosCampana(camp)[idVisto];
+        if (ya && ya.RESULTADO !== 'OMITIDO') { aviso(`${c.NOMBRES} ya fue atendido${ya.USUARIO ? ' por ' + String(ya.USUARIO).replace(/@.*/, '') : ''}. Sigue el próximo.`); actual = null; }
+        pintar();
+      });
+    }
   }
   // tras sincronizar: lista y conteos al día, sin perder el cliente en curso ni los filtros
   REPINTAR = () => { if (ocupado) return; cand = candidatosAviso(ym); pintar(); };
+  // mientras la pantalla está abierta, las marcas de los demás llegan cada 45 s (sin esperar la sincronización)
+  clearInterval(RELOJ_AVISOS);
+  RELOJ_AVISOS = setInterval(async () => {
+    if (RUTA !== 'avisos' || /reporte/.test(location.hash)) { clearInterval(RELOJ_AVISOS); return; }
+    if (ocupado || abierto || document.hidden) return;
+    if (await refrescarAvisos()) { cand = candidatosAviso(ym); pintar(); }
+  }, 45000);
   pintar();
 }
 
@@ -2395,7 +2617,7 @@ async function vReporteAvisos(campSel) {
   const pintarRech = () => {
     const caja = $('#rpRech');
     if (!caja) return;
-    caja.innerHTML = rech.length ? `<div class="aviso error">${ic('alerta')}<span><b>${rech.length} marca(s) no se registraron</b> en el servidor
+    caja.innerHTML = rech.length ? `<div class="aviso error">${ic('alerta')}<span><b>${plural(rech.length, 'marca')} no se registraron</b> en el servidor
       (${esc((rech[0].resultado && rech[0].resultado.mensaje) || 'rechazadas')}). <button class="mini" id="rpReint">${ic('sync')}Reintentar</button></span></div>` : '';
     if ($('#rpReint')) $('#rpReint').onclick = async () => {
       for (const o of rech) {
@@ -2453,6 +2675,7 @@ async function vReporteAvisos(campSel) {
   };
   REPINTAR = rehacer;
   pintar();
+  refrescarAvisos().then((ok) => { if (ok && /#\/avisos\/reporte/.test(location.hash)) rehacer(); });
 }
 
 // ---- CÓMO FUNCIONA: guía corta para el técnico (dibujos y colores, poco texto) --------------
@@ -2773,7 +2996,7 @@ function vFormCliente(id) {
         const m = r2(Number($('#s_antMonto').value || 0));
         const rp = $('#s_antMeses').checked && m > 0 ? repartoMeses(m, Number($('#s_tarifa').value || 0), h) : [];
         $('#s_antNota').textContent = `Cobra normal desde ${txtPeriodo(sumarMesTxt(h, 1) + '-01')}` + (m > 0 ? (rp.length
-          ? ` · deuda anterior ${soles(m)} en ${rp.length} mes(es) desde ${txtPeriodo(rp[rp.length - 1].per + '-01')}.` : ` · deuda anterior ${soles(m)} en un solo cargo.`) : '.');
+          ? ` · deuda anterior ${soles(m)} en ${plural(rp.length, 'mes')} desde ${txtPeriodo(rp[rp.length - 1].per + '-01')}.` : ` · deuda anterior ${soles(m)} en un solo cargo.`) : '.');
       }
       if (on && $('#cbCobrar').checked) { $('#cbCobrar').checked = false; verPago(); }
       pintarCobro();
@@ -2896,7 +3119,7 @@ function vPPPoE() {
     const anteriores = (hist[p.CODIGO] || []).filter((h) => h.F_HASTA || h.ID_CLIENTE !== p.ID_CLIENTE);
     return `<li><div class="pp"><div><b>${esc(p.CODIGO)}</b><small>Titular: ${esc(p.TITULAR || '-')}</small>
       ${cli ? `<small>Cliente: <a href="#/cliente/${esc(p.ID_CLIENTE)}">${esc(p.ID_CLIENTE)} · ${esc(p.CLIENTE)}</a>${cli.ZONA ? ' · ' + esc(cli.ZONA) : ''}${res.ESTADO ? ` <span class="chip ${claseEstado(res.ESTADO)}">${esc(res.ESTADO)}</span>` : ''}</small>` : ''}
-      ${anteriores.length ? `<details class="hist"><summary>Usado antes por ${anteriores.length} cliente(s)</summary><ul>${anteriores.map((h) =>
+      ${anteriores.length ? `<details class="hist"><summary>Usado antes por ${plural(anteriores.length, 'cliente')}</summary><ul>${anteriores.map((h) =>
         `<li><a href="#/cliente/${esc(h.ID_CLIENTE)}">${esc(h.ID_CLIENTE)} · ${esc(h.CLIENTE)}</a><small>${esc(txtFecha(h.F_DESDE)) || '¿?'} → ${esc(txtFecha(h.F_HASTA)) || 'hoy'}${h.MOTIVO_FIN ? ' · ' + esc(h.MOTIVO_FIN) : ''}</small></li>`).join('')}</ul></details>` : ''}</div>
       <div class="der"><span class="chip ${chipPPPoE(p.ESTADO)}">${esc(p.ESTADO)}</span>${marcaPend(p)}
       <button class="mini" data-editar="${esc(p.CODIGO)}">Editar</button>
@@ -2914,7 +3137,7 @@ function vPPPoE() {
     const coincide = (p) => coincidePPPoE(p, q, hist);
     const lista = D.pppoe.filter((p) => (filtro === 'Todos' || p.ESTADO === filtro) && coincide(p))
       .sort((x, y) => (q && String(y.CODIGO).toLowerCase() === q) - (q && String(x.CODIGO).toLowerCase() === q));   // el código exacto primero
-    $('#ppTotal').textContent = lista.length > MAX ? `${lista.length} códigos · mostrando ${MAX}. Escriba más para afinar.` : `${lista.length} código(s)`;
+    $('#ppTotal').textContent = lista.length > MAX ? `${lista.length} códigos · mostrando ${MAX}. Escriba más para afinar.` : `${plural(lista.length, 'código')}`;
     $('#ppLista').innerHTML = lista.slice(0, MAX).map(fila).join('') || '<li class="vacio">Sin códigos</li>';
     $('#ppFiltros').querySelectorAll('[data-f]').forEach((b) => { b.onclick = () => { filtro = b.dataset.f; pintar(); }; });
     $('#ppLista').querySelectorAll('[data-asignar]').forEach((b) => { b.onclick = () => asignarDesdePPPoE(b.dataset.asignar, pintar); });
@@ -2989,8 +3212,8 @@ function vCambiarPlan(idServ) {
     $('#calc').innerHTML = `<div class="hero calculo">
       <span class="eyebrow">Mes del cambio · ${esc(mesTxt)} (${calc.diasMes} días)</span>
       <table class="periodos"><tbody>
-        <tr><td>${calc.transcurridos} día(s) con el plan actual</td><td>${soles(calc.conActual)}</td></tr>
-        <tr><td>${calc.restantes} día(s) con el plan nuevo</td><td>${soles(calc.conNueva)}</td></tr>
+        <tr><td>${plural(calc.transcurridos, 'día')} con el plan actual</td><td>${soles(calc.conActual)}</td></tr>
+        <tr><td>${plural(calc.restantes, 'día')} con el plan nuevo</td><td>${soles(calc.conNueva)}</td></tr>
         <tr><td><b>Monto del mes sugerido</b></td><td><b>${soles(calc.montoMes)}</b></td></tr>
         <tr><td>Cuota del mes (ya generada)</td><td>${soles(actual)}</td></tr></tbody></table>
       <div class="totalr">${calc.ajuste >= 0 ? 'Ajuste a cobrar' : 'Descuento'} <b>${soles(Math.abs(calc.ajuste))}</b></div>
@@ -3336,12 +3559,12 @@ function vDeudaAnterior(id) {
     $('#daMesesTxt').textContent = `Repartir en meses de ${soles(x.s.TARIFA)} (si no, va en un solo cargo)`;
     if (x.monto > 0 && x.porMeses && x.reparto.length) {
       const ant = x.reparto[x.reparto.length - 1], resto = ant.m !== r2(x.s.TARIFA);
-      lineas.push(`<b>${soles(x.monto)}</b> en ${x.reparto.length} mes(es): ${esc(txtPeriodo(ant.per + '-01'))} a ${esc(txtPeriodo(x.hasta + '-01'))}` +
+      lineas.push(`<b>${soles(x.monto)}</b> en ${plural(x.reparto.length, 'mes')}: ${esc(txtPeriodo(ant.per + '-01'))} a ${esc(txtPeriodo(x.hasta + '-01'))}` +
         (resto ? `, ${esc(txtPeriodo(ant.per + '-01'))} por ${soles(ant.m)} y los demás a ${soles(x.s.TARIFA)}` : ` a ${soles(x.s.TARIFA)} cada uno`) + '.');
     } else if (x.monto > 0) lineas.push(`Un cargo <b>DEUDA ANTERIOR</b> hasta ${esc(txtPeriodo(x.hasta + '-01'))}: <b>${soles(x.monto)}</b>`);
     if (x.reg) {
       lineas.push(`Desde ${esc(txtPeriodo(x.desde + '-01'))}: mes completo de ${soles(x.s.TARIFA)} hasta diciembre (se crean los meses que falten).`);
-      if (x.anular.length) lineas.push(`${x.anular.length} mes(es) sin pagos hasta ${esc(txtPeriodo(x.hasta + '-01'))} (${soles(x.anular.reduce((t, k) => t + Number(k.SALDO || 0), 0))}) se anulan: quedan incluidos en la deuda anterior.`);
+      if (x.anular.length) lineas.push(`${plural(x.anular.length, 'mes')} sin pagos hasta ${esc(txtPeriodo(x.hasta + '-01'))} (${soles(x.anular.reduce((t, k) => t + Number(k.SALDO || 0), 0))}) se anulan: quedan incluidos en la deuda anterior.`);
     }
     $('#daPrev').innerHTML = lineas.length ? `<div class="hero calculo"><span class="eyebrow">Así quedaría</span><ul class="lista-simple">${lineas.map((l) => `<li>${l}</li>`).join('')}</ul></div>` : '';
   };
@@ -3459,8 +3682,8 @@ function bloqueConvenio(id, r) {
   const e = estadoConvenio(v);
   return `<div class="servicio convenio"><div class="serv-cab"><div><b>${esc(CONV_NOMBRE[v.TIPO] || v.TIPO)} · ${esc(v.ID_CONV)}</b>
       <small>Deuda ${soles(v.DEUDA_ORIGINAL)}${Number(v.PERDON) > 0 ? ' · perdón ' + soles(v.PERDON) + ' (si cumple)' : ''}${Number(v.ENTRADA) > 0 ? ' · entrada ' + soles(v.ENTRADA) : ''}
-      · ${Number(v.N_CUOTAS)} cuota(s) de ${soles(v.MONTO_CUOTA)}</small>
-      <small>Falta pagar ${soles(e.saldo)} en ${e.faltan} cuota(s)${e.proxima ? ' · próxima ' + esc(txtPeriodo(e.proxima.PERIODO)) : ''}${v.CONDICION ? ' · ' + esc(v.CONDICION) : ''}</small></div>
+      · ${plural(Number(v.N_CUOTAS), 'cuota')} de ${soles(v.MONTO_CUOTA)}</small>
+      <small>Falta pagar ${soles(e.saldo)} en ${plural(e.faltan, 'cuota')}${e.proxima ? ' · próxima ' + esc(txtPeriodo(e.proxima.PERIODO)) : ''}${v.CONDICION ? ' · ' + esc(v.CONDICION) : ''}</small></div>
       <span class="chip ${e.riesgo ? 'e-moroso' : e.vencidas ? 'e-porvencer' : 'e-activo'}">${e.riesgo ? 'En riesgo' : e.vencidas ? e.vencidas + ' vencida' : 'Al día'}</span></div>
       ${e.riesgo ? `<p class="aviso error">${e.vencidas} cuotas vencidas. Si no se pone al día, puede revertir el convenio: la deuda (y el perdón) vuelve a los meses originales.</p>` : ''}
       <div class="acc-serv"><button class="mini rojo" data-revertir="${esc(v.ID_CONV)}">Revertir convenio</button></div></div>`;
@@ -3537,7 +3760,7 @@ function resumenConvenio(k, cfg) {
   if (k.tipo === 'CASTIGO') return `Deja de cobrarse <b>${soles(k.deuda)}</b><small>Queda registrada como deuda castigada; se puede reabrir.</small>`;
   const cuotas = k.filas.filter((f) => /^Cuota/.test(f[0]));
   const partes = [k.entrada > 0 ? 'entrada ' + soles(k.entrada) : '',
-    cuotas.length ? `${cuotas.length} cuota(s) de ${soles(cuotas[0][1])}` : '', k.tipo === 'LIQUIDACION' ? 'pago único hasta el ' + txtFecha(cfg.limite) : ''].filter(Boolean);
+    cuotas.length ? `${plural(cuotas.length, 'cuota')} de ${soles(cuotas[0][1])}` : '', k.tipo === 'LIQUIDACION' ? 'pago único hasta el ' + txtFecha(cfg.limite) : ''].filter(Boolean);
   const hasta = cuotas.length ? ` (${txtPeriodo(cfg.mes + '-01')} a ${txtPeriodo(sumarMesTxt(cfg.mes, cuotas.length - 1) + '-01')})` : '';
   return `Pagará <b>${soles(k.paga)}</b>${k.perdon > 0 ? ` <small class="tenue">(perdón ${soles(k.perdon)}${k.tipo === 'CON_PERDON' ? ' si cumple' : ''})</small>` : ''}
     <small>${esc(partes.join(' + '))}${esc(hasta)}</small>`;
@@ -3593,9 +3816,9 @@ function vConvenio(id) {
     if (calc.entrada > 0) Object.assign(datos, { entrada: calc.entrada, fechaEntrada: cfg.fEntrada });
     if (calc.tipo === 'LIQUIDACION') datos.fechaLimite = cfg.limite;
     else if (calc.tipo !== 'CASTIGO' && calc.aFin > 0.004) Object.assign(datos, { nCuotas: calc.n, mesInicio: cfg.mes });
-    const texto = `${c.NOMBRES}\n${CONV_NOMBRE[calc.tipo]} de ${soles(calc.deuda)} (${datos.items.length} mes(es))` +
+    const texto = `${c.NOMBRES}\n${CONV_NOMBRE[calc.tipo]} de ${soles(calc.deuda)} (${plural(datos.items.length, 'mes')})` +
       (calc.tipo === 'CASTIGO' ? '\nLa deuda deja de cobrarse.' : `\nPagará ${soles(calc.paga)}` +
-        (calc.entrada > 0 ? ` (entrada ${soles(calc.entrada)})` : '') + (datos.nCuotas ? ` en ${datos.nCuotas} cuota(s)` : '')) + `\nMotivo: ${motivo}`;
+        (calc.entrada > 0 ? ` (entrada ${soles(calc.entrada)})` : '') + (datos.nCuotas ? ` en ${plural(datos.nCuotas, 'cuota')}` : '')) + `\nMotivo: ${motivo}`;
     if (!(await confirmar(texto, { titulo: calc.tipo === 'CASTIGO' ? '¿Castigar la deuda?' : '¿Registrar el convenio?', si: 'Registrar', peligro: calc.tipo === 'CASTIGO' }))) return;
     await encolar({ tipo: 'CREAR_CONVENIO', idCliente: id, motivo, datos });
     aviso(navigator.onLine ? 'Enviado. Se aplicará en segundos.' : 'Guardado sin señal: se enviará al volver la conexión.');
@@ -3639,7 +3862,7 @@ function calculadoraConvenio(tipo, deuda, cfg, alAceptar) {
     const o = leer(), k = calcularConvenio(tipo, deuda, o);
     q('#kPrev').innerHTML = k.error ? `<p class="aviso error">${esc(k.error)}</p>` : `<div class="hero calculo">
       <table class="periodos"><tbody>${k.filas.slice(0, 13).map(([t, x]) => `<tr><td>${esc(t)}</td><td>${soles(x)}</td></tr>`).join('')}
-        ${k.filas.length > 13 ? `<tr><td colspan="2">… ${k.filas.length - 13} cuota(s) más</td></tr>` : ''}</tbody></table>
+        ${k.filas.length > 13 ? `<tr><td colspan="2">… ${plural(k.filas.length - 13, 'cuota')} más</td></tr>` : ''}</tbody></table>
       <div class="totalr">Debía ${soles(deuda)} → pagará <b>${soles(k.paga)}</b></div>
       ${k.perdon > 0 ? `<p class="sub">Perdón ${soles(k.perdon)}${tipo === 'CON_PERDON' ? ', solo si paga todas las cuotas' : ''}.</p>` : ''}</div>`;
     q('#kSi').disabled = !!k.error;
@@ -3664,11 +3887,11 @@ function vConvenios() {
   const vig = lista.filter((v) => v.ESTADO === 'VIGENTE'), cas = lista.filter((v) => v.ESTADO === 'CASTIGADO');
   const nombre = (id) => (D.porId[id] || {}).NOMBRES || id;
   vista().innerHTML = `<h2>Convenios y castigos</h2>
-    <p class="sub">${vig.length} vigente(s) · ${vig.filter((v) => estadoConvenio(v).riesgo).length} en riesgo · castigado ${soles(cas.reduce((t, v) => t + Number(v.DEUDA_ORIGINAL || 0), 0))}</p>
+    <p class="sub">${plural(vig.length, 'vigente')} · ${vig.filter((v) => estadoConvenio(v).riesgo).length} en riesgo · castigado ${soles(cas.reduce((t, v) => t + Number(v.DEUDA_ORIGINAL || 0), 0))}</p>
     <ul class="lista">${lista.map((v) => { const e = v.ESTADO === 'VIGENTE' ? estadoConvenio(v) : null;
       return `<li><a href="#/cliente/${esc(v.ID_CLIENTE)}"><div><b>${esc(nombre(v.ID_CLIENTE))}</b>
         <small>${esc(v.ID_CONV)} · ${esc(CONV_NOMBRE[v.TIPO] || v.TIPO)} · ${esc(txtFecha(v.FECHA))}</small>
-        <small>${e ? `Falta ${soles(e.saldo)} en ${e.faltan} cuota(s)${e.vencidas ? ' · ' + e.vencidas + ' vencida(s)' : ''}` : 'Deuda ' + soles(v.DEUDA_ORIGINAL)}</small></div>
+        <small>${e ? `Falta ${soles(e.saldo)} en ${plural(e.faltan, 'cuota')}${e.vencidas ? ' · ' + plural(e.vencidas, 'vencida') : ''}` : 'Deuda ' + soles(v.DEUDA_ORIGINAL)}</small></div>
         <div class="der"><span class="chip ${e && e.riesgo ? 'e-moroso' : v.ESTADO === 'VIGENTE' ? 'e-activo' : v.ESTADO === 'CASTIGADO' ? 'e-cortado' : 'e-baja'}">${e && e.riesgo ? 'En riesgo' : esc(v.ESTADO)}</span></div></a></li>`; }).join('')
       || '<li class="vacio">Aún no hay convenios. Se hacen desde la ficha de un cliente con deuda vencida.</li>'}</ul>`;
 }
@@ -3727,7 +3950,7 @@ function vPausa(idServ) {
       d = sig;
     }
     valida = true;
-    cont.innerHTML = `<div class="hero calculo"><span class="eyebrow">${dias} día(s) de pausa · del ${esc(txtFecha(ini))} al ${esc(txtFecha(fin))}</span>
+    cont.innerHTML = `<div class="hero calculo"><span class="eyebrow">${plural(dias, 'día')} de pausa · del ${esc(txtFecha(ini))} al ${esc(txtFecha(fin))}</span>
       <table class="periodos"><tbody>${meses.map((m) => `<tr><td>${esc(txtPeriodo(m.per))}: ${m.n} de ${m.diasMes} días sin cobrar</td><td>− ${soles(m.monto)}</td></tr>`).join('')}</tbody></table>
       <div class="totalr">Descuento estimado <b>${soles(meses.reduce((t, m) => t + m.monto, 0))}</b></div>
       <p class="sub">${ini === hoy ? 'El servicio se suspende hoy' : 'El servicio sigue Activo hasta el ' + esc(txtFecha(ini))} y vuelve solo el ${esc(txtFecha(fin))}.
@@ -3778,7 +4001,7 @@ async function ordenesLocales() {
   cola.filter((o) => o.tipo === 'CREAR_ORDEN' && o.estadoLocal !== 'rechazado' && o.estadoLocal !== 'ok' && !conocidas.has(o.idSolicitud) && o.vista).forEach((o) => {
     const res = o.resultado || {};
     lista.push({ ref: o.idSolicitud, id: (res.datos && res.datos.idOt) || 'PROVISIONAL', solicitud: o.idSolicitud, tipo: o.vista.tipo, estado: 'Pendiente',
-      fecha: o.fDispositivo, usuario: PERFIL.email, detalle: o.vista.tipo === 'RUTA_CORTE' ? o.vista.items.length + ' cliente(s) a cortar'
+      fecha: o.fDispositivo, usuario: PERFIL.email, detalle: o.vista.tipo === 'RUTA_CORTE' ? plural(o.vista.items.length, 'cliente') + ' a cortar'
         : o.vista.tipo === 'ORDEN_CORTE' ? 'Corte de ' + o.vista.items[0].idServ
         : o.vista.tipo === 'ORDEN_SERVICIO' ? (o.vista.datos.trabajo || '') + (o.vista.datos.motivo ? ': ' + o.vista.datos.motivo : '')
         : o.vista.tipo === 'ORDEN_LIBRE' ? (o.vista.datos.titulo || '') + (o.vista.datos.nombre ? ' · ' + o.vista.datos.nombre : '')
@@ -3872,7 +4095,7 @@ function vOrdenLibre() {
     if (!datos.titulo || datos.titulo.length < 3) return aviso('Escriba qué trabajo es.', 'error');
     if (!tareas.length) return aviso('Escriba al menos una tarea.', 'error');
     if (datos.cobrar !== undefined && !(datos.cobrar >= 0)) return aviso('Monto a cobrar inválido.', 'error');
-    if (!(await confirmar(`${datos.titulo}${datos.nombre ? '\n' + datos.nombre : ''}\n${tareas.length} tarea(s)`, { titulo: '¿Generar orden libre?', si: 'Generar' }))) return;
+    if (!(await confirmar(`${datos.titulo}${datos.nombre ? '\n' + datos.nombre : ''}\n${plural(tareas.length, 'tarea')}`, { titulo: '¿Generar orden libre?', si: 'Generar' }))) return;
     const servicio = Object.assign({ tareas }, datos);
     const op = { tipo: 'CREAR_ORDEN', datos: { tipo: 'ORDEN_LIBRE', items: [], servicio },
       vista: { tipo: 'ORDEN_LIBRE', datos, items: tareas.map((t, i) => ({ idServ: 'T' + (i + 1), idCliente: '', snap: { tarea: t } })) } };
@@ -3908,7 +4131,7 @@ async function vOrdenes() {
       <div class="ot-txt"><b class="ot-quien">${esc(p.quien)}</b>
       <span class="ot-que">${esc(p.que)}</span>
       ${p.donde ? `<small>${ic('ubicacion')}${esc(p.donde)}</small>` : ''}
-      <small>${esc(OT_NOMBRE[o.tipo] || o.tipo)} · ${esc(o.id)} · ${esc(txtFecha(fechaOrden(o)))}${o.datos && o.datos.hora ? ' ' + esc(o.datos.hora) : ''}${o.items.length > 1 ? ` · ${hechos} de ${o.items.length} resuelto(s)` : ''}${o.local ? ' · sin enviar' : ''}</small></div>
+      <small>${esc(OT_NOMBRE[o.tipo] || o.tipo)} · ${esc(o.id)} · ${esc(txtFecha(fechaOrden(o)))}${o.datos && o.datos.hora ? ' ' + esc(o.datos.hora) : ''}${o.items.length > 1 ? ` · ${hechos}/${o.items.length} resueltos` : ''}${o.local ? ' · sin enviar' : ''}</small></div>
       <div class="der"><span class="chip ${chipOt(o.estado)}">${esc(o.estado)}</span>${esHoy ? '<span class="chip e-porvencer">Hoy</span>' : atr ? `<span class="chip e-moroso">Atrasada ${atr} d</span>` : ''}</div></a></li>`;
   };
   // pendientes agrupadas por zona (las de hoy primero dentro de cada zona)
@@ -3950,12 +4173,12 @@ function paraOrden(o) {
   const cli = (it) => Object.assign({}, snapshotLocal(it.idCliente, it.idServ), Object.fromEntries(Object.entries(it.snap || {}).filter(([, v]) => v !== '' && v !== undefined)));
   if (o.tipo === 'ORDEN_LIBRE') {
     return { quien: d.nombre || 'Sin cliente registrado', donde: [d.dir, d.ref ? `(${d.ref})` : '', d.zona].filter(Boolean).join(' · '), tel: d.tel || '',
-      que: d.titulo + (o.items.length ? ` · ${o.items.length} tarea(s)` : ''), n: 1 };
+      que: d.titulo + (o.items.length ? ` · ${plural(o.items.length, 'tarea')}` : ''), n: 1 };
   }
   const p = its.map(cli), c = p[0] || {};
   const nombres = [...new Set(p.map((x) => x.n).filter(Boolean))];
   const deuda = c.deuda ? ` · debe ${soles(c.deuda)}${c.meses ? ' (' + c.meses + ' mes' + (c.meses === 1 ? '' : 'es') + ')' : ''}` : '';
-  const que = o.tipo === 'RUTA_CORTE' ? `Cortar ${p.length} servicio(s)`
+  const que = o.tipo === 'RUTA_CORTE' ? `Cortar ${plural(p.length, 'servicio')}`
     : o.tipo === 'ORDEN_CORTE' ? 'Cortar el servicio' + (c.plan ? ' de ' + nombreServicio(c.plan).replace(/^SERVICIO DE /i, '') : '') + deuda
     : o.tipo === 'ORDEN_SERVICIO' ? [d.trabajo, d.motivo].filter(Boolean).join(': ') || o.detalle || 'Visita técnica'
     : o.tipo === 'CAMBIO_PLAN' ? `Cambio de plan: ${d.planAnt || nombreServicio(c.plan || '')} → ${d.plan || ''}` : (o.detalle || '');
@@ -4031,7 +4254,7 @@ function htmlDocumento(o, logo = 'icons/icono-192.png') {
         <div class="firma">Firma del técnico</div><div class="firma">Firma del cliente</div></div>`;
   } else {
     const zonas = [...new Set(o.items.map((x) => x.snap.zona).filter(Boolean))];
-    cuerpo = `<div class="doc-resumen"><div><span>Clientes</span><b>${o.items.length}</b></div><div><span>Zona(s)</span><b>${esc(zonas.join(', ') || '—')}</b></div>
+    cuerpo = `<div class="doc-resumen"><div><span>Clientes</span><b>${o.items.length}</b></div><div><span>${zonas.length === 1 ? 'Zona' : 'Zonas'}</span><b>${esc(zonas.join(', ') || '—')}</b></div>
         <div class="doc-total"><span>Deuda total</span><b>${soles(total)}</b></div></div>
       ${o.items.map((it, i) => { const sn = it.snap || {}; return `<article class="doc-item">
         <h4><span>${i + 1}. ${t(sn.n)} <small>(${esc(it.idCliente)} · ${esc(it.idServ)})</small></span><span class="doc-estado ${chipOt(it.estado)}">${esc(it.estado)}</span></h4>
@@ -4039,7 +4262,7 @@ function htmlDocumento(o, logo = 'icons/icono-192.png') {
           <tr><th>Dirección</th><td>${t(sn.dir)}</td></tr><tr><th>Referencia</th><td>${t(sn.ref)}</td></tr>
           <tr><th>Zona · Plan</th><td>${t(sn.zona)} · ${t(sn.plan)} (${soles(sn.tarifa)})</td></tr><tr><th>PPPoE</th><td>${t(sn.pppoe)}</td></tr>
           <tr><th>Teléfono</th><td>${tels(sn)}</td></tr><tr><th>Ubicación</th><td>${ubic(sn)}</td></tr>
-          <tr><th>Deuda</th><td><b class="doc-rojo">${soles(sn.deuda)}</b> · ${Number(sn.meses) || 0} cuota(s) · ${esc(txtMora(sn.dias))} de atraso</td></tr></tbody></table>
+          <tr><th>Deuda</th><td><b class="doc-rojo">${soles(sn.deuda)}</b> · ${plural(Number(sn.meses) || 0, 'cuota')} · ${esc(txtMora(sn.dias))} de atraso</td></tr></tbody></table>
         ${it.estado !== 'Pendiente' ? `<p class="doc-resultado">${esc(it.estado)}${it.fEjec ? ' el ' + esc(txtFecha(it.fEjec)) : ''}${it.obs ? ' · ' + esc(it.obs) : ''}</p>`
           : '<p class="doc-casillas">☐ Cortado &nbsp; ☐ No cortado &nbsp; Motivo / obs.: ________________________</p>'}
         <div class="no-imprimir acc-item" data-serv="${esc(it.idServ)}"></div></article>`; }).join('')}
@@ -4104,7 +4327,7 @@ async function vOrden(ref) {
   const p = paraOrden(o), atr = atrasoOrden(o);
   vista().innerHTML = `<a class="volver no-imprimir" href="#/ordenes">${ic('atras')}Órdenes</a>
     <section class="ot-recordatorio no-imprimir" aria-label="Resumen de la orden">
-      <div class="ot-rec-cab"><span class="chip ${chipOt(o.estado)}">${esc(o.estado)}</span>${atr ? `<span class="chip e-moroso">Atrasada ${atr} día(s)</span>` : fechaOrden(o) === hoyISO() && o.estado === 'Pendiente' ? '<span class="chip e-porvencer">Para hoy</span>' : ''}
+      <div class="ot-rec-cab"><span class="chip ${chipOt(o.estado)}">${esc(o.estado)}</span>${atr ? `<span class="chip e-moroso">Atrasada ${plural(atr, 'día')}</span>` : fechaOrden(o) === hoyISO() && o.estado === 'Pendiente' ? '<span class="chip e-porvencer">Para hoy</span>' : ''}
         <small>${esc(OT_NOMBRE[o.tipo] || o.tipo)} · ${esc(o.id)}</small></div>
       <dl class="ot-rec">
         <dt>Para</dt><dd><b>${esc(p.quien)}</b></dd>
@@ -4257,7 +4480,7 @@ async function avisarPendientes(pend) {
       vivos[tag] = firma;
       if (previos[tag] !== firma) {
         const lineas = pend.slice(0, 6).map((o) => lineaAviso(o, hoy));
-        await reg.showNotification(`${pend.length} pendiente(s) por hacer`, Object.assign({}, base, {
+        await reg.showNotification(`${plural(pend.length, 'pendiente')} por hacer`, Object.assign({}, base, {
           body: lineas.join('\n') + (pend.length > 6 ? `\n+${pend.length - 6} más · toque para ver por zona` : ''), tag, renotify: true,
           data: { url: '#/ordenes' } }));
       }
@@ -4347,7 +4570,7 @@ async function vMovimientos() {
     d = Object.assign({}, d, { filas: d.filas.filter((x) => !borrados.has(x.idHist)) });
     const per = (d.filtros.mes ? MESES_TXT[d.filtros.mes - 1] + ' ' : '') + d.filtros.anio;
     $('#mRes').innerHTML = `<p class="sub">${esc(per)}${d.filtros.tipo ? ' · ' + esc(d.filtros.tipo) : ''}${d.filtros.zona ? ' · ' + esc(d.filtros.zona) : ''} ·
-        ${d.total} movimiento(s)${cache ? ' (guardado, actualizando…)' : ''}${d.recortado ? ' · se muestran los 1500 más recientes' : ''}</p>
+        ${plural(d.total, 'movimiento')}${cache ? ' (guardado, actualizando…)' : ''}${d.recortado ? ' · se muestran los 1500 más recientes' : ''}</p>
       <div class="chips no-imprimir">${Object.entries(d.resumen).sort((a, b) => b[1] - a[1]).map(([t, n]) =>
         `<button class="mini ${t === d.filtros.tipo ? 'sel' : ''}" data-tipo="${esc(t)}">${esc(t)} (${n})</button>`).join('')}</div>
       <ul class="lista">${d.filas.map((x) => `<li><a href="#/cliente/${esc(x.id)}"><div><b>${esc(x.cliente)}</b>
@@ -4541,14 +4764,15 @@ function pintarDashboard(d, desdeCache) {
     <section class="lista-datos" aria-label="Cartera">
       ${dato('Deuda vencida', soles(k.deudaVencida), 'rojo')}${dato('Por cobrar', soles(k.porCobrar), 'amarillo')}
       ${dato('Morosidad', pct(k.tasaMorosidad), 'amarillo')}${dato('Morosos', k.morosos, 'rojo')}
-      ${dato('Activos', k.activos, 'verde')}${dato('Cortados / susp.', k.cortados + k.suspendidos)}
+      ${dato('Con servicio', k.activos, 'verde')}${dato('Cortados / susp.', k.cortados + k.suspendidos)}
       ${dato('Altas del mes', k.altasMes)}${dato('Cortes / bajas del mes', k.cortesMes)}
     </section>
+    <p class="sub">Morosidad = morosos ÷ clientes con servicio. Recaudado incluye pagos de meses atrasados; «Cuotas del mes pagadas» mide solo las cuotas de ese mes.</p>
     <h3>Morosidad por antigüedad</h3>
     ${barras(d.antiguedad.map((x) => ({ etiqueta: `${x.tramo} (${x.clientes})`, v: x.monto })), 'v', soles, 'peligro')}
     <h3>Recaudado por mes · ${d.filtros.anio}</h3>
     ${barras(d.porMes.map((x) => ({ etiqueta: x.mes, v: x.recaudado })), 'v', (v) => soles(v).replace('.00', ''))}
-    <table class="resumen"><thead><tr><th>Mes</th><th>Recaudado</th><th>Esperado</th><th>% cobrado</th></tr></thead><tbody>
+    <table class="resumen"><thead><tr><th>Mes</th><th>Recaudado</th><th>Esperado</th><th>Cuotas del mes pagadas</th></tr></thead><tbody>
       ${d.porMes.filter((x) => x.esperado || x.recaudado).map((x) => `<tr><td>${esc(x.mes)}</td><td>${soles(x.recaudado)}</td><td>${soles(x.esperado)}</td><td>${pct(x.pctCobrado)}</td></tr>`).join('')}
     </tbody></table>
     <h3>Por método de pago</h3>
@@ -4562,7 +4786,7 @@ function pintarDashboard(d, desdeCache) {
       ${d.porZona.map((x) => `<tr><td>${esc(x.nombre)}</td><td>${soles(x.anio)}</td><td>${soles(x.deudaVencida)}</td></tr>`).join('')}</tbody></table>
     <h3>Ranking de deudores</h3>
     <ul class="lista">${d.ranking.map((c, i) => `<li><a href="#/cliente/${esc(c.id)}"><div><b>${i + 1}. ${esc(c.nombre)}</b>
-      <small>${esc(c.id)} · ${esc(c.estado)} · ${c.meses} mes(es)</small></div><div class="der"><b class="error">${soles(c.deuda)}</b></div></a></li>`).join('') || '<li class="vacio">Sin deudores</li>'}</ul>
+      <small>${esc(c.id)} · ${esc(c.estado)} · ${plural(c.meses, 'mes')}</small></div><div class="der"><b class="error">${soles(c.deuda)}</b></div></a></li>`).join('') || '<li class="vacio">Sin deudores</li>'}</ul>
     <h3>Riesgo de corte</h3>
     <ul class="lista">${d.riesgo.map((c) => `<li><a href="#/cliente/${esc(c.id)}"><div><b>${esc(c.nombre)}</b>
       <small>${esc(txtMora(c.dias))} de atraso · ${soles(c.deuda)}</small></div><div class="der"><span class="chip ${c.situacion === 'A CORTAR' ? 'e-moroso' : 'e-porvencer'}">${esc(c.situacion)}</span></div></a></li>`).join('') || '<li class="vacio">Nadie en riesgo</li>'}</ul>`;
@@ -4581,11 +4805,11 @@ async function vCuenta() {
     <p class="sub">"Día" usa más contraste para leer en la calle. "Automático" sigue la configuración del celular.</p>
     <button class="btn" id="btnSync">${ic('sync')}Sincronizar ahora</button>
     <button class="btn rojo" id="salir">${ic('salir')}Cerrar sesión</button>
-    ${pend ? `<p class="aviso error">Tiene ${pend} operación(es) sin enviar. Sincronice antes de cerrar sesión.</p>` : ''}</section>`;
+    ${pend ? `<p class="aviso error">Tiene ${plural(pend, 'operación')} sin enviar. Sincronice antes de cerrar sesión.</p>` : ''}</section>`;
   $('#btnSync').onclick = sincronizarManual;
   vista().querySelectorAll('[data-tema]').forEach((b) => { b.onclick = () => { ponerTema(b.dataset.tema); vCuenta(); }; });
   $('#salir').onclick = async () => {
-    if (pend && !(await confirmar(`Hay ${pend} operación(es) SIN ENVIAR que se perderían.`, { titulo: '¿Cerrar sesión de todos modos?', si: 'Cerrar sesión', peligro: true }))) return;
+    if (pend && !(await confirmar(`Hay ${plural(pend, 'operación')} SIN ENVIAR que se perderían.`, { titulo: '¿Cerrar sesión de todos modos?', si: 'Cerrar sesión', peligro: true }))) return;
     if (!(await confirmar('Se borrarán los datos guardados en este celular.', { titulo: 'Cerrar sesión', si: 'Cerrar sesión', peligro: true }))) return;
     cerrarSesionGoogle();
     await borrarTodo();
