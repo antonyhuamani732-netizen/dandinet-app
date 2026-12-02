@@ -1768,10 +1768,15 @@ function vCorte(idServ) {
       <div id="quedaWrap" hidden><label><span id="quedaTxt"></span><input id="quedaPrecio" type="number" step="0.10" inputmode="decimal"></label></div>
     </fieldset>` : ''}
     <p class="aviso" id="notaPpp" hidden></p>
-    <label class="tit-ic">Fecha ${ayuda('Fecha', 'Día en que se cortó, suspendió o dio de baja.\nNormalmente es hoy. Si pasó antes y no se registró, elija ese día (hasta ' + DIAS_ATRAS_CORTE + ' días atrás).\nLas cuotas desde el mes siguiente a esa fecha se anulan (o desde ese mismo mes si desmarca "Cobrar el mes").')}
+    <label class="tit-ic">Fecha ${ayuda('Fecha', 'Día en que se cortó, suspendió o dio de baja.\nNormalmente es hoy. Si pasó antes y no se registró, elija ese día (hasta ' + DIAS_ATRAS_CORTE + ' días atrás).\nLas cuotas desde el mes siguiente a esa fecha se anulan. El mes del corte se cobra completo, solo por los días usados o nada, según lo que elija abajo.')}
       <input id="fechaCorte" type="date" value="${hoyISO()}" max="${hoyISO()}" min="${minFechaCorte(s, paquete)}"></label>
     <label>Motivo<input id="motivo" value="Falta de pago"></label>
-    <label class="check"><input type="checkbox" id="cobrarMes" checked> <span id="cobrarMesTxt">Cobrar el mes del corte</span></label>
+    <fieldset class="mes-corte"><legend id="mcTit">Mes del corte</legend>
+      <label class="check"><input type="radio" name="mesCorte" value="COMPLETO" checked> <span>Cobrar el mes completo <small id="mcCompleto"></small></span></label>
+      <label class="check"><input type="radio" name="mesCorte" value="DIAS"> <span>Cobrar solo los días usados <small id="mcDias"></small></span></label>
+      <div id="mcDiasWrap" hidden><label>Monto de los días usados (S/)<input id="mcMonto" type="number" step="0.10" min="0" inputmode="decimal"></label></div>
+      <label class="check"><input type="radio" name="mesCorte" value="NADA"> <span>No cobrar ese mes</span></label>
+    </fieldset>
     <button class="btn grande rojo" id="ok">EJECUTAR</button>
     <a class="btn secundario" href="#/cliente/${esc(s.ID_CLIENTE)}">Cancelar</a></section>`;
   const radiosAcc = () => [...vista().querySelectorAll('input[name="acc"]')];
@@ -1812,9 +1817,33 @@ function vCorte(idServ) {
     pintarDuo(true);
   } else radiosAcc().forEach((r) => { r.onchange = pintarPpp; });
   pintarPpp();
-  // el texto de "cobrar el mes" nombra el mes de la fecha elegida (p. ej. "Cobrar octubre 2026")
-  const pintarMes = () => { const f = $('#fechaCorte').value; $('#cobrarMesTxt').textContent = f ? `Cobrar el mes del corte (${txtPeriodo(f.slice(0, 7) + '-01')})` : 'Cobrar el mes del corte'; };
+  // (1.38.0) mes del corte: completo, solo los días usados (del 1 al día del corte) o nada
+  const modoMes = () => (vista().querySelector('input[name="mesCorte"]:checked') || {}).value || 'COMPLETO';
+  /** Por servicio: cuota del mes (la pendiente o la tarifa), días usados y monto redondeado al sol. */
+  const calcDias = () => {
+    const f = $('#fechaCorte').value;
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(f)) return [];
+    const [a, m, d] = f.split('-').map(Number), diasMes = new Date(Date.UTC(a, m, 0)).getUTCDate();
+    return elegidos().map((x) => {
+      const k = D.cargos.find((c) => c.ID_SERV === x.ID_SERV && c.CONCEPTO === 'MENSUALIDAD' && String(c.PERIODO).slice(0, 7) === f.slice(0, 7));
+      const base = Number(k ? k.MONTO : x.TARIFA) || 0;
+      return { x, d, diasMes, base, monto: Math.round(base * d / diasMes) };
+    });
+  };
+  const pintarMes = () => {
+    const f = $('#fechaCorte').value, mes = f ? txtPeriodo(f.slice(0, 7) + '-01') : '';
+    const c = calcDias(), total = c.reduce((t, y) => t + y.monto, 0), base = c.reduce((t, y) => t + y.base, 0);
+    $('#mcTit').textContent = mes ? `Mes del corte (${mes})` : 'Mes del corte';
+    $('#mcCompleto').textContent = c.length ? `· ${soles(base)}` : '';
+    $('#mcDias').textContent = c.length ? `· del 1 al ${c[0].d}: ${c[0].d} de ${c[0].diasMes} días, ${soles(total)}` : '';
+    const uno = c.length === 1, w = $('#mcDiasWrap');
+    w.hidden = !(modoMes() === 'DIAS' && uno);
+    if (uno && (!$('#mcMonto').dataset.manual || $('#mcMonto').dataset.f !== f)) { $('#mcMonto').value = c[0].monto; $('#mcMonto').dataset.f = f; $('#mcMonto').dataset.manual = ''; }
+  };
+  $('#mcMonto').oninput = () => { $('#mcMonto').dataset.manual = '1'; };
+  vista().querySelectorAll('input[name="mesCorte"]').forEach((r) => { r.onchange = pintarMes; });
   $('#fechaCorte').onchange = pintarMes;
+  vista().querySelectorAll('.srvDuo').forEach((c) => c.addEventListener('change', pintarMes));
   pintarMes();
   $('#ok').onclick = async () => {
     const motivo = $('#motivo').value.trim();
@@ -1830,10 +1859,21 @@ function vCorte(idServ) {
     if (soloUno && !(nuevoPrecio > 0)) return aviso('Escriba el precio del servicio que se queda.', 'error');
     const cambiaPrecio = soloUno && r2(nuevoPrecio) !== r2(Number(q[0].TARIFA));
     const titulo = `¿${ACC_CORTE.find((a) => a.v === accion).t}?`;
+    const modo = modoMes(), mesTxt = txtPeriodo(fecha.slice(0, 7) + '-01'), cd = calcDias();
+    if (modo === 'DIAS' && cd.length === 1) {
+      const m = Number($('#mcMonto').value);
+      if (!(m > 0) || m > cd[0].base) return aviso(`Monto de los días usados: entre S/ 0.10 y ${soles(cd[0].base)}.`, 'error');
+      cd[0].monto = r2(m);
+    }
+    const txtMes = modo === 'NADA' ? `\nNo se cobra ${mesTxt}` : modo === 'DIAS' ? `\n${mesTxt}: solo los días usados (${soles(cd.reduce((t, y) => t + y.monto, 0))})` : '';
     if (!(await confirmar(`${s.CLIENTE}\n${servs.map((x) => x.ID_SERV + ' ' + nombreServicio(x.PLAN)).join(' + ')}\nFecha: ${txtFecha(fecha)}` +
-      (fecha !== hoyISO() ? ' (fecha pasada)' : '') + ($('#cobrarMes').checked ? '' : `\nNo se cobra ${txtPeriodo(fecha.slice(0, 7) + '-01')}`) +
+      (fecha !== hoyISO() ? ' (fecha pasada)' : '') + txtMes +
       (cambiaPrecio ? `\n${nombreServicio(q[0].PLAN)}: ${soles(q[0].TARIFA)} → ${soles(nuevoPrecio)} desde el mes siguiente` : ''), { titulo, si: 'Ejecutar', peligro: true }))) return;
-    for (const x of servs) await encolar({ tipo: accion, idServ: x.ID_SERV, idCliente: x.ID_CLIENTE, motivo, fecha, cobrarMesCorte: $('#cobrarMes').checked });
+    for (const x of servs) {
+      const y = cd.find((z) => z.x.ID_SERV === x.ID_SERV);
+      await encolar({ tipo: accion, idServ: x.ID_SERV, idCliente: x.ID_CLIENTE, motivo, fecha,
+        cobrarMesCorte: modo === 'NADA' ? false : modo === 'DIAS' ? 'DIAS' : true, datos: modo === 'DIAS' && y ? { montoMesCorte: y.monto } : {} });
+    }
     if (cambiaPrecio) {
       const d = new Date(fecha + 'T00:00:00'); d.setMonth(d.getMonth() + 1, 1);
       await encolar({ tipo: 'CAMBIAR_PLAN', idServ: q[0].ID_SERV, idCliente: q[0].ID_CLIENTE, plan: q[0].PLAN, tarifa: nuevoPrecio,

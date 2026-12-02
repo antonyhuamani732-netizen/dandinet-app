@@ -478,6 +478,9 @@ textarea { resize: vertical; line-height: 1.45; }
   background: var(--c-primario-suave); color: var(--c-enlace); font-weight: var(--w-semi); font-size: var(--t-sm); text-decoration: none; border: 1px solid var(--c-linea); }
 .btn-editar .ic { width: 18px; height: 18px; }
 .btn-editar:hover { border-color: var(--c-primario); }
+.mes-corte { margin: var(--e-3) 0; padding: var(--e-2) var(--e-3); border: 1px solid var(--c-linea); border-radius: var(--r-lg); }
+.mes-corte legend { padding: 0 var(--e-1); font-weight: var(--w-semi); }
+.mes-corte small { color: var(--c-tenue); font-size: var(--t-xs); }
 .chips-zona { display: flex; flex-wrap: wrap; gap: var(--e-2); margin: var(--e-2) 0 var(--e-3); }
 .chips-zona:empty { display: none; }
 .chip-zona { min-height: var(--toque-min); padding: 0 var(--e-3); border: 1px solid var(--c-linea); border-radius: var(--r-pildora); background: var(--c-superficie); color: var(--c-tinta); font: inherit; font-size: var(--t-sm); cursor: pointer; }
