@@ -124,8 +124,10 @@ function prepararVerClave(raiz) {
   raiz.querySelectorAll('.ver-clave').forEach((b) => {
     b.onclick = () => {
       const inp = document.getElementById(b.dataset.para), ver = inp.type === 'password';
-      inp.type = ver ? 'text' : 'password'; b.textContent = ver ? 'Ocultar' : 'Ver';
-      b.setAttribute('aria-pressed', String(ver)); b.setAttribute('aria-label', ver ? 'Ocultar la contraseña' : 'Mostrar la contraseña');
+      const t = ver ? 'Ocultar la contraseña' : 'Mostrar la contraseña';
+      inp.type = ver ? 'text' : 'password'; b.innerHTML = ic(ver ? 'ocultar' : 'ver');
+      b.setAttribute('aria-pressed', String(ver)); b.setAttribute('aria-label', t); b.title = t;
+      inp.focus({ preventScroll: true });
     };
   });
 }
@@ -177,7 +179,7 @@ async function reingresarConClave() {
   const u = (await kvGet('usuarioClave')) || PERFIL.email;
   const m = modal(`<h3 id="dlgT">Ingresar de nuevo</h3><form id="fReClave" class="login-clave" novalidate>
     <label>Usuario<input id="rcUsuario" value="${esc(u)}" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="80"></label>
-    <label>Contraseña<span class="clave-campo"><input id="rcClave" type="password" autocomplete="current-password" maxlength="100"><button type="button" class="mini ver-clave" data-para="rcClave" aria-label="Mostrar la contraseña" aria-pressed="false">Ver</button></span></label>
+    <label>Contraseña<span class="clave-campo"><input id="rcClave" type="password" autocomplete="current-password" maxlength="100"><button type="button" class="ver-clave" data-para="rcClave" aria-label="Mostrar la contraseña" aria-pressed="false" title="Mostrar la contraseña">${ic('ver')}</button></span></label>
     <p id="rcEstado" class="sub" role="status"></p>
     <div class="acciones"><button type="button" class="btn" id="rcNo">Cancelar</button><button class="btn verde" type="submit">Ingresar</button></div></form>`);
   prepararDialogo(m, () => {});
@@ -351,7 +353,7 @@ async function vInicio() {
   const avMedias = await kvGet('avisoAbierto');
   const porRenovar = await faltaRenovarInicio();
   const h = new Date().getHours();
-  const saludo = h < 12 ? 'Buenos días' : h < 19 ? 'Buenas tardes' : 'Buenas noches';
+  const saludo = h < 5 || h >= 19 ? 'Buenas noches' : h < 12 ? 'Buenos días' : 'Buenas tardes';
   // (1.37.0) primero lo urgente (solo si hay algo), luego los accesos del día y aparte el resumen del negocio
   const atrasadas = pendOt.filter((o) => fechaOrden(o) && fechaOrden(o) < hoyISOv).length;
   const urgentes = [
@@ -530,7 +532,7 @@ async function vCliente(id) {
       <p class="sub">${esProvisional(id) ? '<span class="chip e-pend">Nuevo · sin enviar</span>' : esc(id)} · DNI/RUC ${esc(c.DNI_RUC)} · <span class="chip ${claseEstado(r.ESTADO)}">${esc(r.ESTADO)}</span></p>
       ${esProvisional(id) ? `<p class="aviso">${ic('info')}<span>Cliente creado en este celular. Puede cobrarle y editarlo ya: todo se envía solo al volver la señal y entonces recibe su código (CLI-…).</span></p>` : ''}
       <div class="deuda ${Number(r.DEUDA_VENCIDA) > 0 ? 'roja' : 'verde'}">
-        <span>Deuda vencida</span><b>${soles(r.DEUDA_VENCIDA)}</b><small>${plural(r.MESES_ADEUDA || 0, 'mes')} · ${Number(r.DIAS_ATRASO) > 0 ? txtMora(r.DIAS_ATRASO) + ' de atraso' : 'al día'}${/CORTAR/.test(r.ALERTA || '') ? ' · ' + esc(r.ALERTA) : ''}</small>
+        <span>Deuda vencida</span><b>${soles(r.DEUDA_VENCIDA)}</b><small>${plural(r.MESES_ADEUDA || 0, 'cuota vencida')} · ${Number(r.DIAS_ATRASO) > 0 ? txtMora(r.DIAS_ATRASO) + ' de atraso' : 'al día'}${/CORTAR/.test(r.ALERTA || '') ? ' · ' + esc(r.ALERTA) : ''}</small>
       </div>
       ${enCola.length ? `<p class="aviso">${ic('reloj')}<span>${plural(enCola.length, 'operación')} en cola de envío.</span></p>` : ''}
       <a class="btn grande verde" href="#/cobrar/${esc(id)}">${ic('cobrar')}Cobrar</a>
@@ -1137,8 +1139,11 @@ function vPago(nro) {
 }
 
 // ---- VENTANA EMERGENTE (modal) ---------------------------------------------------------
+let _focoAntes = null;      // (1.39.1) al cerrar una ventana el foco vuelve al botón que la abrió
 function modal(html) {
   cerrarModal();
+  const act = document.activeElement;
+  _focoAntes = act && act !== document.body ? act : null;
   const fondo = document.createElement('div');
   fondo.className = 'modal-fondo'; fondo.id = 'modal';
   fondo.innerHTML = `<div class="modal">${html}</div>`;
@@ -1146,7 +1151,13 @@ function modal(html) {
   document.body.appendChild(fondo);
   return fondo;
 }
-function cerrarModal() { const m = $('#modal'); if (m) m.remove(); }
+function cerrarModal() {
+  const m = $('#modal');
+  if (!m) return;
+  m.remove();
+  const f = _focoAntes; _focoAntes = null;
+  if (f && f.isConnected && f.focus) try { f.focus({ preventScroll: true }); } catch (e) { /* sin foco */ }
+}
 
 /** Reemplazo accesible de confirm(): devuelve true/false. */
 function confirmar(mensaje, { titulo = 'Confirmar', si = 'Sí, continuar', no = 'Cancelar', peligro = false } = {}) {
@@ -1180,7 +1191,16 @@ function prepararDialogo(fondo, alCancelar) {
   caja.setAttribute('role', 'dialog'); caja.setAttribute('aria-modal', 'true'); caja.setAttribute('aria-labelledby', 'dlgT');
   const cancelar = () => { cerrarModal(); alCancelar(); };
   fondo.addEventListener('click', (e) => { if (e.target === fondo) alCancelar(); });
-  fondo.addEventListener('keydown', (e) => { if (e.key === 'Escape') cancelar(); });
+  fondo.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') { cancelar(); return; }
+    if (e.key !== 'Tab') return;
+    // el foco da la vuelta dentro de la ventana (no se escapa a la pantalla de atrás)
+    const f = [...caja.querySelectorAll('a[href], button:not([disabled]), input:not([disabled]):not([type=hidden]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])')].filter((x) => x.offsetParent !== null);
+    if (!f.length) return;
+    const pri = f[0], ult = f[f.length - 1];
+    if (e.shiftKey && document.activeElement === pri) { e.preventDefault(); ult.focus(); }
+    else if (!e.shiftKey && document.activeElement === ult) { e.preventDefault(); pri.focus(); }
+  });
 }
 
 // ---- WHATSAPP: elegir número si el cliente tiene dos ------------------------------------
@@ -2233,7 +2253,7 @@ function sugerirClave() {
   return `${PALABRAS_CLAVE[n[0] % PALABRAS_CLAVE.length]}-${PALABRAS_CLAVE[n[1] % PALABRAS_CLAVE.length].toLowerCase()}-${1000 + (n[2] % 9000)}`;
 }
 const campoClaveNueva = (id) => `<label>Contraseña nueva <small>(mínimo 8 caracteres)</small><span class="clave-campo"><input id="${id}" type="password" autocomplete="new-password" maxlength="100">` +
-  `<button type="button" class="mini ver-clave" data-para="${id}" aria-label="Mostrar la contraseña" aria-pressed="false">Ver</button></span></label>` +
+  `<button type="button" class="ver-clave" data-para="${id}" aria-label="Mostrar la contraseña" aria-pressed="false" title="Mostrar la contraseña">${ic('ver')}</button></span></label>` +
   `<button type="button" class="btn mini" id="${id}Sug">${ic('llave')}Sugerir una contraseña</button>`;
 function prepararClaveNueva(m, id) {
   prepararVerClave(m);

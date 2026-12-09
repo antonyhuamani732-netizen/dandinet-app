@@ -32,14 +32,16 @@
     <img src="icons/icono-192.png" alt="D@NDINET" width="96" height="96">
     <h1>D<span class="arroba">@</span>NDINET</h1>
     <p>Cobranza y control de clientes</p>
+    <div class="login-caja">
     <div id="btnGoogle" class="btn-google"></div>
     <div class="login-o" aria-hidden="true"><span>o con su usuario</span></div>
     <form id="fClave" class="login-clave" novalidate>
       <label>Usuario<input id="lgUsuario" name="username" autocomplete="username" autocapitalize="none" autocorrect="off" spellcheck="false" maxlength="80"></label>
-      <label>Contraseña<span class="clave-campo"><input id="lgClave" name="password" type="password" autocomplete="current-password" maxlength="100"><button type="button" class="mini ver-clave" data-para="lgClave" aria-label="Mostrar la contraseña" aria-pressed="false">Ver</button></span></label>
+      <label>Contraseña<span class="clave-campo"><input id="lgClave" name="password" type="password" autocomplete="current-password" maxlength="100"><button type="button" class="ver-clave" data-para="lgClave" aria-label="Mostrar la contraseña" aria-pressed="false" title="Mostrar la contraseña"><i class="ic" data-ic="ver"></i></button></span></label>
       <button class="btn verde" type="submit" id="lgEntrar">Ingresar</button>
     </form>
-    <p id="loginEstado" class="sub"></p>
+    <p id="loginEstado" class="sub" role="status"></p>
+    </div>
     <p class="pie">Solo para usuarios autorizados.</p>
   </main>
 

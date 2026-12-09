@@ -1,6 +1,6 @@
 // SERVICE WORKER: guarda la app en el celular para que ABRA SIN INTERNET.
 // Al publicar cambios, suba la VERSION: el celular descarga la nueva y borra la vieja.
-const VERSION = 'dandinet-v1.39.0';
+const VERSION = 'dandinet-v1.39.1';
 const ARCHIVOS = ['./', './index.html', './manifest.webmanifest', './css/tokens.css', './css/estilos.css',
   './js/app.js', './js/iconos.js', './js/api.js', './js/auth.js', './js/config.js', './js/datos.js', './js/db.js', './js/sync.js', './js/tema.js', './js/intro.js',
   './img/intro-960.webp', './img/intro-1920.webp', './img/intro-logo.webp',

@@ -11,6 +11,7 @@
 // Va como script clásico al inicio del <body> (no en línea: la CSP lo prohíbe) para salir antes que la app.
 (function () {
   var MIN_MS = 2300, MIN_GIF_MS = 3400, TOPE_MS = 10000;
+  var cerrarActual = null;     // la presentación que está en pantalla (para cerrarla bien antes de abrir otra)
 
   function modo() {
     try { var m = localStorage.getItem('intro'); return m === 'gif' || m === 'no' ? m : 'foto'; } catch (e) { return 'foto'; }
@@ -18,18 +19,18 @@
   function quieto() { return !!(window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches); }
 
   function mostrar(m, forzado) {
-    var viejo = document.getElementById('intro');
-    if (viejo) viejo.parentNode.removeChild(viejo);
+    if (cerrarActual) cerrarActual(true);      // "Ver ahora" dos veces: se apaga la anterior con sus relojes y teclas
     var el = document.createElement('div');
     el.id = 'intro';
     el.className = 'intro' + (m === 'gif' ? ' gif' : '') + (quieto() ? ' quieto' : '');
     el.setAttribute('role', 'dialog');
+    el.setAttribute('aria-modal', 'true');
     el.setAttribute('aria-label', 'Presentación de D@NDINET');
     el.innerHTML = m === 'gif'
       ? '<img class="intro-gif" src="img/intro.gif" alt="D@NDINET, internet y TV por cable" width="640" height="360">'
       : '<picture class="intro-fondo">' +
           '<source media="(max-width: 820px)" srcset="img/intro-960.webp" type="image/webp">' +
-          '<img src="img/intro-1920.webp" alt="" width="1920" height="1080" decoding="async">' +
+          '<img src="img/intro-1920.webp" alt="" width="1181" height="778" decoding="async">' +
         '</picture>' +
         '<div class="intro-velo"></div>' +
         '<div class="intro-centro">' +
@@ -44,16 +45,17 @@
     document.documentElement.classList.add('con-intro');
 
     var t0 = Date.now(), minimo = m === 'gif' ? MIN_GIF_MS : MIN_MS, cerrada = false, lista = forzado || !!window.__appLista;
-    function cerrar() {
+    function cerrar(inmediato) {
       if (cerrada) return;
       cerrada = true;
+      if (cerrarActual === cerrar) cerrarActual = null;
       try { sessionStorage.setItem('introVista', '1'); } catch (e) { /* sin almacenamiento: se verá otra vez */ }
       document.removeEventListener('keydown', tecla, true);
       document.removeEventListener('app-lista', alListo);
       clearTimeout(tope);
       document.documentElement.classList.remove('con-intro');
       var quitar = function () { if (el.parentNode) el.parentNode.removeChild(el); };
-      if (quieto()) quitar();
+      if (inmediato === true || quieto()) quitar();
       else { el.classList.add('saliendo'); setTimeout(quitar, 450); }
       var v = document.getElementById('vista');
       if (v && !document.getElementById('app').hidden) try { v.focus({ preventScroll: true }); } catch (e) { /* sin foco */ }
@@ -62,11 +64,13 @@
     function alListo() { lista = true; intentar(); }
     function tecla(e) {
       if (e.key === 'Escape' || e.key === 'Enter' || e.key === ' ' || e.key === 'Spacebar') { e.preventDefault(); cerrar(); }
+      else if (e.key === 'Tab') { e.preventDefault(); b.focus(); }   // el foco no se va a lo que está detrás
     }
-    el.addEventListener('click', cerrar);
+    cerrarActual = cerrar;
+    el.addEventListener('click', function () { cerrar(); });
     document.addEventListener('keydown', tecla, true);
     document.addEventListener('app-lista', alListo);
-    var tope = setTimeout(cerrar, TOPE_MS);
+    var tope = setTimeout(function () { cerrar(); }, TOPE_MS);
     try { b.focus({ preventScroll: true }); } catch (e) { /* sin foco */ }
     intentar();
   }
