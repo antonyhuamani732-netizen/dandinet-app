@@ -65,6 +65,9 @@ export async function tokenVigente() {
  */
 export async function obtenerToken({ soloGoogle = false } = {}) {
   if (!soloGoogle) { const s = await sesionVigente(); if (s) return s.sesion; }
+  // (1.39.0) quien entró con usuario y contraseña no tiene Google: se le pide volver a ingresar
+  if (!soloGoogle && (await kvGet('modoIngreso')) === 'clave')
+    throw Object.assign(new Error('Su sesión venció. Vuelva a ingresar con su usuario y contraseña.'), { codigo: 'AUTH' });
   const t = await tokenVigente();
   if (t) return t;
   if (!googleDisponible()) throw Object.assign(new Error('Sin conexión con Google'), { codigo: 'RED' });

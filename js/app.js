@@ -1,7 +1,7 @@
 // APP D@NDINET — pantallas y navegación (#/ruta)
 import { CONFIG } from './config.js';
 import { kvGet, kvSet, colaTodos, colaPut, borrarTodo } from './db.js';
-import { iniciarGoogle, dibujarBoton, leerToken, cerrarSesionGoogle, googleDisponible } from './auth.js';
+import { iniciarGoogle, dibujarBoton, leerToken, cerrarSesionGoogle, googleDisponible, guardarSesion } from './auth.js';
 import { llamar, medidas } from './api.js';
 import { encolar, sincronizarTodo, sincronizarParcial, reaplicarPendientes, iniciarAutoSync, alCambiar, pendientesDeEnvio, siguienteProvisional } from './sync.js';
 import {
@@ -89,12 +89,14 @@ function esperarGoogle(intentos = 0) {
 
 async function alIniciarSesion(token) {
   if (PERFIL) {                             // renovación del token (silenciosa o con el botón Reconectar)
+    if (SESION_VENCIDA && (await kvGet('modoIngreso')) === 'clave') await kvSet('modoIngreso', 'google');
     if (SESION_VENCIDA) { SESION_VENCIDA = false; ocultarReconectar(); pintarEstado(); sincronizarTodo().then(() => aviso('Reconectado: datos al día.')).catch(manejarErrorSync); }
     return;
   }
   const p = leerToken(token);
   $('#loginEstado').textContent = 'Verificando ' + (p ? p.email : '') + '…';
   try {
+    await kvSet('modoIngreso', 'google');
     PERFIL = await llamar('perfil');
     await kvSet('perfil', PERFIL);
     $('#loginEstado').textContent = 'Descargando datos…';
@@ -110,6 +112,93 @@ async function alIniciarSesion(token) {
 function mostrarLogin() {
   $('#login').hidden = false;
   $('#app').hidden = true;
+  prepararIngresoClave();
+  avisarAppLista();
+}
+
+/** La presentación (intro.js) espera este aviso para cerrarse (con su mínimo de 2,3 s). */
+function avisarAppLista() { window.__appLista = true; document.dispatchEvent(new Event('app-lista')); }
+
+/** Botón "Ver" de los campos de contraseña (muestra u oculta lo escrito). */
+function prepararVerClave(raiz) {
+  raiz.querySelectorAll('.ver-clave').forEach((b) => {
+    b.onclick = () => {
+      const inp = document.getElementById(b.dataset.para), ver = inp.type === 'password';
+      inp.type = ver ? 'text' : 'password'; b.textContent = ver ? 'Ocultar' : 'Ver';
+      b.setAttribute('aria-pressed', String(ver)); b.setAttribute('aria-label', ver ? 'Ocultar la contraseña' : 'Mostrar la contraseña');
+    };
+  });
+}
+
+/**
+ * (1.39.0) Ingreso con usuario y contraseña (Claves.gs). El servidor devuelve la sesión de la app
+ * (30 días, se renueva sola) y el perfil; desde ahí todo funciona igual que con Google.
+ */
+async function ingresarConClave(usuario, clave) {
+  usuario = String(usuario || '').trim().toLowerCase();
+  if (!usuario || !clave) throw new Error('Escriba su usuario y su contraseña.');
+  if (!navigator.onLine) throw new Error('Necesita internet para ingresar la primera vez.');
+  return llamar('ingresar', { usuario, clave }, { sinToken: true });
+}
+
+function prepararIngresoClave() {
+  const f = $('#fClave');
+  if (!f || f.dataset.listo) return;
+  f.dataset.listo = '1';
+  prepararVerClave(f);
+  kvGet('usuarioClave').then((u) => { if (u && !$('#lgUsuario').value) $('#lgUsuario').value = u; });
+  f.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const est = $('#loginEstado'), btn = $('#lgEntrar');
+    btn.disabled = true;
+    est.textContent = 'Verificando…';
+    try {
+      const r = await ingresarConClave($('#lgUsuario').value, $('#lgClave').value);
+      $('#lgClave').value = '';
+      await guardarSesion(r);
+      await kvSet('modoIngreso', 'clave');
+      await kvSet('usuarioClave', r.perfil.email);
+      PERFIL = r.perfil;
+      await kvSet('perfil', PERFIL);
+      est.textContent = 'Descargando datos…';
+      await sincronizarTodo();
+      mostrarApp();
+      iniciarAutoSync();
+    } catch (err) {
+      PERFIL = null;
+      est.innerHTML = `<span class="error">${esc(err.message)}</span>`;
+      $('#lgClave').focus();
+    } finally { btn.disabled = false; }
+  });
+}
+
+/** Sesión vencida de quien entra con contraseña: se vuelve a ingresar sin cerrar sesión ni perder la cola. */
+async function reingresarConClave() {
+  const u = (await kvGet('usuarioClave')) || PERFIL.email;
+  const m = modal(`<h3 id="dlgT">Ingresar de nuevo</h3><form id="fReClave" class="login-clave" novalidate>
+    <label>Usuario<input id="rcUsuario" value="${esc(u)}" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="80"></label>
+    <label>Contraseña<span class="clave-campo"><input id="rcClave" type="password" autocomplete="current-password" maxlength="100"><button type="button" class="mini ver-clave" data-para="rcClave" aria-label="Mostrar la contraseña" aria-pressed="false">Ver</button></span></label>
+    <p id="rcEstado" class="sub" role="status"></p>
+    <div class="acciones"><button type="button" class="btn" id="rcNo">Cancelar</button><button class="btn verde" type="submit">Ingresar</button></div></form>`);
+  prepararDialogo(m, () => {});
+  prepararVerClave(m);
+  m.querySelector('#rcNo').onclick = cerrarModal;
+  m.querySelector('#rcClave').focus();
+  m.querySelector('#fReClave').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const est = m.querySelector('#rcEstado');
+    est.textContent = 'Verificando…';
+    try {
+      const r = await ingresarConClave(m.querySelector('#rcUsuario').value, m.querySelector('#rcClave').value);
+      // los datos y la cola de este celular son de PERFIL: no se mezclan con otra persona
+      if (r.perfil.email !== String(PERFIL.email).toLowerCase()) throw new Error(`Este celular está con la cuenta de ${PERFIL.nombre}. Para usar otra, cierre sesión primero.`);
+      await guardarSesion(r);
+      await kvSet('modoIngreso', 'clave');
+      cerrarModal();
+      SESION_VENCIDA = false; ocultarReconectar(); pintarEstado();
+      sincronizarTodo().then(() => aviso('Reconectado: datos al día.')).catch(manejarErrorSync);
+    } catch (err) { est.innerHTML = `<span class="error">${esc(err.message)}</span>`; }
+  });
 }
 
 function mostrarApp() {
@@ -119,6 +208,7 @@ function mostrarApp() {
   window.addEventListener('hashchange', enrutar);
   enrutar();
   pintarEstado();
+  avisarAppLista();
 }
 
 const iniciales = (n) => String(n || '?').trim().split(/\s+/).slice(0, 2).map((x) => x[0]).join('').toUpperCase();
@@ -167,7 +257,7 @@ function refrescarSiCorresponde() {
   const h = location.hash || '#/';
   if ($('#modal')) return;
   if (REPINTAR) { try { REPINTAR(); } catch (e) { /* la vista se repinta en la próxima visita */ } return; }
-  if (/^#\/(cobrar|corte|reactivar|nuevo|editar|asignar|config|plan|pausa|orden|negocio|ajustar|convenio\/|nuevoserv|editserv|nuevaorden|mapa|perfil|recordatorios|avisos)/.test(h)) return;   // no interrumpir un formulario
+  if (/^#\/(cobrar|corte|reactivar|nuevo|editar|asignar|config|plan|pausa|orden|negocio|ajustar|convenio\/|nuevoserv|editserv|nuevaorden|mapa|perfil|recordatorios|avisos|usuarios|cuenta)/.test(h)) return;   // no interrumpir un formulario
   const y = window.scrollY, act = document.activeElement, idAct = act && act.id;
   const valores = [...vista().querySelectorAll('input[id],select[id]')].filter((x) => x.type !== 'checkbox' && x.value).map((x) => [x.id, x.value]);
   Promise.resolve(enrutar({ conservar: true })).then(() => {
@@ -182,8 +272,9 @@ function mostrarReconectar() {
   let b = $('#reconectar');
   if (!b) {
     b = document.createElement('div'); b.id = 'reconectar'; b.className = 'reconectar'; b.setAttribute('role', 'alert');
-    b.innerHTML = `<div class="rc-txt">${ic('alerta')}<div><b>Sesión vencida</b><small>Sus cambios están guardados en el celular. Toque el botón para seguir enviando y recibiendo datos.</small></div></div><div id="rcBoton"></div>`;
+    b.innerHTML = `<div class="rc-txt">${ic('alerta')}<div><b>Sesión vencida</b><small>Sus cambios están guardados en el celular. Toque el botón para seguir enviando y recibiendo datos.</small></div></div><div class="rc-botones"><div id="rcBoton"></div><button type="button" class="btn mini" id="rcClaveBtn">${ic('llave')}Con usuario y contraseña</button></div>`;
     $('#estado').after(b);
+    $('#rcClaveBtn').onclick = reingresarConClave;
   }
   b.hidden = false;
   dibujarBoton($('#rcBoton'), 'continue_with');
@@ -212,7 +303,7 @@ function enrutar(op = {}) {
   document.querySelectorAll('nav.inferior a').forEach((a) => a.classList.toggle('activo', a.dataset.r === ruta));
   const v = { inicio: vInicio, buscar: vBuscar, cliente: vCliente, cobrar: vCobrar, recibo: vRecibo, cola: vCola,
     hoy: vHoy, cortar: vACortar, corte: vCorte, reactivar: vReactivar, cuenta: vCuenta, pago: vPago, ajustar: vAjustar, deudaant: vDeudaAnterior, ecuenta: vEstadoCuenta, convenio: vConvenio, convenios: vConvenios, ordenserv: vOrdenServicio, nuevaorden: vNuevaOrden, nuevoserv: vNuevoServicio, editserv: vEditarServicio, plan: vCambiarPlan, pausa: vPausa, ordenes: vOrdenes, orden: vOrden, movimientos: vMovimientos, negocio: vNegocio,
-    mas: vMas, mapa: vMapaGeneral, guia: vGuia, avisos: vAvisos, perfil: vPerfil, recordatorios: vRecordatorios, dashboard: vDashboard, config: vConfig, nuevo: vFormCliente, editar: vFormCliente, sistema: vSistema, renovar: vRenovar, pppoe: vPPPoE, asignar: vAsignarPPPoE }[ruta] || vInicio;
+    mas: vMas, mapa: vMapaGeneral, guia: vGuia, avisos: vAvisos, perfil: vPerfil, recordatorios: vRecordatorios, dashboard: vDashboard, config: vConfig, nuevo: vFormCliente, editar: vFormCliente, sistema: vSistema, usuarios: vUsuarios, renovar: vRenovar, pppoe: vPPPoE, asignar: vAsignarPPPoE }[ruta] || vInicio;
   if (!op.conservar) { window.scrollTo(0, 0); cerrarModal(); }
   return Promise.resolve(v(decodeURIComponent(arg || ''))).then(() => etiquetarCampos(vista()))
     .catch((e) => { vista().innerHTML = `<p class="error">${esc(e.message)}</p>`; });
@@ -2128,9 +2219,122 @@ async function vPerfil() {
       { href: '#/cuenta', icono: 'usuario', t: 'Mi cuenta', sub: 'Tema, sincronizar, salir', color: 'gris' },
       { href: '#/guia', icono: 'info', t: 'Cómo funciona', sub: 'Colores, íconos y señal', color: 'azul' },
       { href: '#/mapa', icono: 'mapa', t: 'Mapa general', sub: 'Clientes y órdenes', color: 'cian' },
+      PERFIL.rol === 'ADMIN' ? { href: '#/usuarios', icono: 'llave', t: 'Usuarios y accesos', sub: 'Quién entra y con qué', color: 'violeta' } : null,
       PERFIL.rol === 'ADMIN' ? { href: '#/sistema', icono: 'check', t: 'Estado del sistema', sub: 'Tareas automáticas y respaldos', color: 'verde' } : null,
       PERFIL.rol === 'ADMIN' ? { href: '#/renovar', icono: 'calendario', t: 'Renovar año', sub: 'Cuotas del año siguiente', color: 'ambar' } : null,
     ], 'dos')}</section>`;
+}
+
+// ---- USUARIOS Y ACCESOS (1.39.0): quién entra, con Google y/o con usuario y contraseña ---------------
+// Las contraseñas van directo al servidor (nunca a la cola ni a este celular) y allí se guardan cifradas.
+const PALABRAS_CLAVE = ['Pangoa', 'Cable', 'Antena', 'Fibra', 'Senal', 'Selva', 'Router', 'Canal', 'Rio', 'Monte'];
+function sugerirClave() {
+  const n = new Uint32Array(3); crypto.getRandomValues(n);
+  return `${PALABRAS_CLAVE[n[0] % PALABRAS_CLAVE.length]}-${PALABRAS_CLAVE[n[1] % PALABRAS_CLAVE.length].toLowerCase()}-${1000 + (n[2] % 9000)}`;
+}
+const campoClaveNueva = (id) => `<label>Contraseña nueva <small>(mínimo 8 caracteres)</small><span class="clave-campo"><input id="${id}" type="password" autocomplete="new-password" maxlength="100">` +
+  `<button type="button" class="mini ver-clave" data-para="${id}" aria-label="Mostrar la contraseña" aria-pressed="false">Ver</button></span></label>` +
+  `<button type="button" class="btn mini" id="${id}Sug">${ic('llave')}Sugerir una contraseña</button>`;
+function prepararClaveNueva(m, id) {
+  prepararVerClave(m);
+  m.querySelector('#' + id + 'Sug').onclick = () => {
+    const inp = m.querySelector('#' + id), b = m.querySelector('.ver-clave[data-para="' + id + '"]');
+    inp.value = sugerirClave(); if (inp.type === 'password') b.click();
+  };
+}
+
+async function vUsuarios() {
+  vista().innerHTML = `<section class="form"><a class="volver" href="#/perfil">${ic('atras')}Perfil</a>
+    <h2 class="tit-ic">Usuarios y accesos ${ayuda('Usuarios y accesos', 'Aquí decide quién puede entrar a la app.\n- Con Google: el usuario es su correo de Gmail.\n- Con usuario y contraseña: para quien no tiene Gmail (ej. "juan.perez"). Un correo también puede tener contraseña.\nDesactivar corta el acceso al instante. Cambiar o quitar la contraseña cierra las sesiones abiertas con la anterior.\nLa contraseña nunca se guarda en el celular ni en la hoja: solo cifrada en el servidor. Entréguela a la persona en privado.')}</h2>
+    <button class="btn verde" id="uNuevo">${ic('agregar')}Agregar usuario</button>
+    <div id="uRes"><p class="aviso">${ic('sync', 'girando')}<span>Consultando al servidor…</span></p></div></section>`;
+  $('#uNuevo').onclick = () => formUsuario();
+  if (!navigator.onLine) { $('#uRes').innerHTML = '<p class="aviso">Necesita señal para ver y cambiar los accesos.</p>'; return; }
+  try {
+    const lista = await llamar('usuariosAcceso', {});
+    lista.sort((a, b) => (b.activo - a.activo) || a.nombre.localeCompare(b.nombre));
+    $('#uRes').innerHTML = `<ul class="lista us-lista">${lista.map((u, i) => `<li><div><b>${esc(u.nombre || u.usuario)}${u.yo ? ' <small>(usted)</small>' : ''}</b>
+        <small>${esc(u.usuario)}</small>
+        <span class="chips-us">${u.google ? '<span class="chip e-activo">Google</span>' : ''}${u.conClave ? '<span class="chip e-porvencer">Contraseña</span>' : ''}${u.activo ? '' : '<span class="chip e-moroso">Desactivado</span>'}</span></div>
+        <div class="der"><button class="mini" data-u="${i}" aria-label="Opciones de ${esc(u.nombre || u.usuario)}">${ic('puntos')}</button></div></li>`).join('')}</ul>`;
+    $('#uRes').querySelectorAll('[data-u]').forEach((b) => { b.onclick = () => menuUsuario(lista[b.dataset.u]); });
+  } catch (err) {
+    $('#uRes').innerHTML = `<p class="aviso error">${esc(err.message)}</p>`;
+  }
+}
+
+function menuUsuario(u) {
+  menuOpciones(u.nombre || u.usuario, [
+    { t: u.conClave ? 'Cambiar la contraseña' : 'Poner contraseña', icono: 'llave', fn: () => formClave(u) },
+    u.conClave && u.google ? { t: 'Quitar la contraseña (solo Google)', icono: 'anular', fn: () => quitarClave(u) } : null,
+    { t: 'Cambiar el nombre', icono: 'editar', fn: () => formUsuario(u) },
+    u.yo ? null : u.activo ? { t: 'Desactivar (ya no entra)', icono: 'cerrar', clase: 'rojo', fn: () => activarUsuario(u, false) }
+      : { t: 'Volver a activar', icono: 'check', fn: () => activarUsuario(u, true) },
+  ].filter(Boolean));
+}
+
+async function guardarAcceso(accion, datos, ok) {
+  try { await llamar(accion, { datos }); aviso(ok); vUsuarios(); return true; }
+  catch (err) { aviso(err.message, 'error'); return false; }
+}
+
+function formUsuario(u) {
+  const nuevo = !u;
+  const m = modal(`<h3 id="dlgT">${nuevo ? 'Agregar usuario' : 'Cambiar el nombre'}</h3><form id="fUs" novalidate>
+    <label>Nombre de la persona<input id="usNombre" value="${esc(u ? u.nombre : '')}" maxlength="80" autocomplete="off"></label>
+    ${nuevo ? `<label>Usuario <small>(su Gmail, o un nombre corto sin espacios: juan.perez)</small><input id="usUsuario" maxlength="80" autocapitalize="none" autocorrect="off" spellcheck="false" autocomplete="off"></label>
+    ${campoClaveNueva('usClave')}<p class="sub">Con Gmail la contraseña es opcional (puede entrar con Google). Sin Gmail es obligatoria.</p>` : ''}
+    <p id="usEstado" class="sub" role="status"></p>
+    <div class="acciones"><button type="button" class="btn" id="usNo">Cancelar</button><button class="btn verde" type="submit">Guardar</button></div></form>`);
+  prepararDialogo(m, () => {});
+  if (nuevo) prepararClaveNueva(m, 'usClave');
+  m.querySelector('#usNo').onclick = cerrarModal;
+  m.querySelector('#usNombre').focus();
+  m.querySelector('#fUs').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const datos = { nombre: m.querySelector('#usNombre').value.trim(), usuario: nuevo ? m.querySelector('#usUsuario').value.trim().toLowerCase() : u.usuario };
+    if (nuevo) { const c = m.querySelector('#usClave').value; if (c) datos.clave = c; } else datos.activo = u.activo;
+    const est = m.querySelector('#usEstado');
+    if (!datos.nombre) { est.innerHTML = '<span class="error">Escriba el nombre.</span>'; return; }
+    est.textContent = 'Guardando…';
+    try {
+      await llamar('guardarUsuario', { datos });
+      cerrarModal();
+      aviso(nuevo ? `Usuario ${datos.usuario} creado.${datos.clave ? ' Entréguele la contraseña en privado.' : ''}` : 'Nombre actualizado.');
+      vUsuarios();
+    } catch (err) { est.innerHTML = `<span class="error">${esc(err.message)}</span>`; }
+  });
+}
+
+function formClave(u) {
+  const m = modal(`<h3 id="dlgT">${u.conClave ? 'Cambiar la contraseña' : 'Poner contraseña'}</h3><form id="fCl" novalidate>
+    <p class="mensaje">Usuario: <b>${esc(u.usuario)}</b>${u.conClave ? '. Las sesiones abiertas con la contraseña anterior se cerrarán.' : ''}</p>
+    ${campoClaveNueva('clNueva')}
+    <p id="clEstado" class="sub" role="status"></p>
+    <div class="acciones"><button type="button" class="btn" id="clNo">Cancelar</button><button class="btn verde" type="submit">Guardar</button></div></form>`);
+  prepararDialogo(m, () => {});
+  prepararClaveNueva(m, 'clNueva');
+  m.querySelector('#clNo').onclick = cerrarModal;
+  m.querySelector('#clNueva').focus();
+  m.querySelector('#fCl').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const est = m.querySelector('#clEstado');
+    est.textContent = 'Guardando…';
+    try {
+      await llamar('claveUsuario', { datos: { usuario: u.usuario, clave: m.querySelector('#clNueva').value } });
+      cerrarModal(); aviso('Contraseña guardada. Entréguela a la persona en privado.'); vUsuarios();
+    } catch (err) { est.innerHTML = `<span class="error">${esc(err.message)}</span>`; }
+  });
+}
+
+async function quitarClave(u) {
+  if (!(await confirmar(`${u.usuario} solo podrá entrar con Google. Las sesiones abiertas con contraseña se cerrarán.`, { titulo: 'Quitar la contraseña', si: 'Quitar', peligro: true }))) return;
+  guardarAcceso('claveUsuario', { usuario: u.usuario, quitar: true }, 'Contraseña quitada.');
+}
+
+async function activarUsuario(u, activo) {
+  if (!activo && !(await confirmar(`${u.nombre || u.usuario} ya no podrá entrar a la app (se corta al instante). Lo que ya registró se conserva.`, { titulo: 'Desactivar usuario', si: 'Desactivar', peligro: true }))) return;
+  guardarAcceso('guardarUsuario', { usuario: u.usuario, activo }, activo ? 'Usuario activado.' : 'Usuario desactivado.');
 }
 
 // ---- ESTADO DEL SISTEMA (1.35.0): ¿corren solas las tareas automáticas? ----------------------
@@ -4843,11 +5047,18 @@ async function vCuenta() {
     <div class="tema" role="group" aria-label="Tema">${[['auto', 'Automático'], ['dia', 'Día (sol)'], ['noche', 'Noche']].map(([v, t]) =>
       `<button class="mini ${temaActual() === v ? 'sel' : ''}" data-tema="${v}" aria-pressed="${temaActual() === v}">${t}</button>`).join('')}</div>
     <p class="sub">"Día" usa más contraste para leer en la calle. "Automático" sigue la configuración del celular.</p>
+    <h3>Presentación al abrir</h3>
+    <div class="tema intro-modos" role="group" aria-label="Presentación al abrir">${[['foto', 'Foto fija con el logo'], ['gif', 'Animación GIF'], ['no', 'No mostrar']].map(([v, t]) =>
+      `<button class="mini ${introActual() === v ? 'sel' : ''}" data-intro="${v}" aria-pressed="${introActual() === v}">${t}${v === 'foto' ? ' <small>(recomendado)</small>' : ''}</button>`).join('')}</div>
+    <p class="sub">Se ve una vez cada vez que abre la app. Se guarda solo en este dispositivo. La animación GIF pesa más (unos 800 KB) y se descarga solo si la elige.</p>
+    <button class="btn secundario" id="btnVerIntro">${ic('ver')}Ver ahora</button>
     <button class="btn" id="btnSync">${ic('sync')}Sincronizar ahora</button>
     <button class="btn rojo" id="salir">${ic('salir')}Cerrar sesión</button>
     ${pend ? `<p class="aviso error">Tiene ${plural(pend, 'operación')} sin enviar. Sincronice antes de cerrar sesión.</p>` : ''}</section>`;
   $('#btnSync').onclick = sincronizarManual;
   vista().querySelectorAll('[data-tema]').forEach((b) => { b.onclick = () => { ponerTema(b.dataset.tema); vCuenta(); }; });
+  vista().querySelectorAll('[data-intro]').forEach((b) => { b.onclick = () => { ponerIntro(b.dataset.intro); vCuenta(); }; });
+  $('#btnVerIntro').onclick = () => { if (window.verIntro) window.verIntro(); };
   $('#salir').onclick = async () => {
     if (pend && !(await confirmar(`Hay ${plural(pend, 'operación')} SIN ENVIAR que se perderían.`, { titulo: '¿Cerrar sesión de todos modos?', si: 'Cerrar sesión', peligro: true }))) return;
     if (!(await confirmar('Se borrarán los datos guardados en este celular.', { titulo: 'Cerrar sesión', si: 'Cerrar sesión', peligro: true }))) return;
@@ -4857,6 +5068,10 @@ async function vCuenta() {
     location.reload();
   };
 }
+
+// ---- PRESENTACIÓN AL ABRIR (intro.js) — se guarda solo en este dispositivo -------------------------
+function introActual() { try { const m = localStorage.getItem('intro'); return m === 'gif' || m === 'no' ? m : 'foto'; } catch (e) { return 'foto'; } }
+function ponerIntro(m) { try { if (m === 'foto') localStorage.removeItem('intro'); else localStorage.setItem('intro', m); } catch (e) { /* sin almacenamiento */ } }
 
 // ---- TEMA (Automático / Día / Noche) — se guarda solo en este celular ------------------
 function temaActual() { try { return localStorage.getItem('tema') || 'auto'; } catch (e) { return 'auto'; } }

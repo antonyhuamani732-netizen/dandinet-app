@@ -1,8 +1,9 @@
 // SERVICE WORKER: guarda la app en el celular para que ABRA SIN INTERNET.
 // Al publicar cambios, suba la VERSION: el celular descarga la nueva y borra la vieja.
-const VERSION = 'dandinet-v1.38.0';
+const VERSION = 'dandinet-v1.39.0';
 const ARCHIVOS = ['./', './index.html', './manifest.webmanifest', './css/tokens.css', './css/estilos.css',
-  './js/app.js', './js/iconos.js', './js/api.js', './js/auth.js', './js/config.js', './js/datos.js', './js/db.js', './js/sync.js', './js/tema.js',
+  './js/app.js', './js/iconos.js', './js/api.js', './js/auth.js', './js/config.js', './js/datos.js', './js/db.js', './js/sync.js', './js/tema.js', './js/intro.js',
+  './img/intro-960.webp', './img/intro-1920.webp', './img/intro-logo.webp',
   './icons/icono-192.png', './icons/icono-512.png', './icons/icono-maskable-512.png', './icons/apple-touch-icon-180.png', './icons/favicon-32.png',
   './icons/bancos/yape-ico.png', './icons/bancos/bcp-ico.png', './icons/bancos/bn-ico.png', './icons/bancos/yape-logo.png', './icons/bancos/bcp-logo.png', './icons/bancos/bn-logo.png'];
 

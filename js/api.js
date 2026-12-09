@@ -18,7 +18,8 @@ const ESPERA_MS = { sincronizar: 60000, enviarCola: 60000, comprobante: 60000, e
 export async function llamar(accion, params = {}, opciones = {}) {
   if (!navigator.onLine) throw Object.assign(new Error('Sin conexión a internet'), { codigo: 'RED' });
   const t0 = Date.now();
-  const idToken = await obtenerToken(opciones);
+  // (1.39.0) "ingresar" con usuario y contraseña va sin token: es justamente para obtener la sesión
+  const idToken = opciones.sinToken ? '' : await obtenerToken(opciones);
   const t1 = Date.now();
   const med = { hora: new Date().toISOString(), accion, token: t1 - t0, n: Array.isArray(params.operaciones) ? params.operaciones.length : undefined };
   const ctl = typeof AbortController !== 'undefined' ? new AbortController() : null;
@@ -47,7 +48,7 @@ export async function llamar(accion, params = {}, opciones = {}) {
     lote: t.lote, loteTablas: t.loteTablas, msLote: t.msLote, loteError: t.loteError, error: j && !j.ok ? String(j.codigo || 'ERROR') : '' }));
   if (!j || !j.ok) {
     // una sesión de la app que el servidor ya no acepta se descarta: la próxima vez se usa Google
-    if (j && j.codigo === 'AUTH' && /^S1\./.test(idToken)) {
+    if (j && j.codigo === 'AUTH' && /^S1\./.test(idToken || '')) {
       await olvidarSesion();
       if (!opciones.reintento) return llamar(accion, params, Object.assign({}, opciones, { reintento: true }));
     }
